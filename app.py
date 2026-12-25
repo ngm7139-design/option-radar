@@ -8,6 +8,7 @@ import io
 import json
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -18,8 +19,9 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
+from zoneinfo import ZoneInfo
 
-APP_VERSION = "v6.6"
+APP_VERSION = "v6.7"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -154,7 +156,6 @@ def update_watchlist(new_tickers: list[str]):
     if not new_tickers:
         new_tickers = list(DEFAULT_TICKERS)
     st.session_state.watchlist = new_tickers
-    st.session_state.pop("_core_scan_cache", None)
     try:
         if new_tickers == DEFAULT_TICKERS:
             if "tickers" in st.query_params:
@@ -264,14 +265,14 @@ class FredError(Exception):
         self.rows = rows or {}
 
 
-def get_fred_api_key() -> str:
-    """Secrets에서 fred_api_key를 찾는다. 맨 아래([target_plans...] 밑)에 붙여넣었어도 찾는다."""
+def find_secret(wanted: str) -> str:
+    """Secrets에서 이름으로 값을 찾는다. 맨 아래([target_plans...] 밑)에 붙여넣었어도 찾는다."""
     def find(node) -> str:
         children = []
         for name, value in node.items():
             if hasattr(value, "items"):
                 children.append(value)
-            elif str(name).strip().lower() == "fred_api_key" and str(value).strip():
+            elif str(name).strip().lower() == wanted and str(value).strip():
                 return str(value).strip()
         for child in children:
             hit = find(child)
@@ -283,6 +284,10 @@ def get_fred_api_key() -> str:
         return find(st.secrets)
     except Exception:
         return ""
+
+
+def get_fred_api_key() -> str:
+    return find_secret("fred_api_key")
 
 
 def fred_reason_text(code: str, key_len: int = 0) -> str:
@@ -806,8 +811,292 @@ def compute_hv20(closes: pd.Series) -> float | None:
     return float(log_ret.std(ddof=1) * math.sqrt(252.0) * 100.0)
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_all_market_prices(watch_tuple: tuple[str, ...]) -> dict:
+# ==================== 공용 저장소 · 요청 절약 · 막히면 쉬기 ====================
+# 예전 방식: 종목마다 따로 묻고(처음 열 때 약 80회), 기기마다·15분마다 다시 묻고, 막혀도 계속 두드렸다.
+# 지금 방식: 20종목을 한 번에 묻고, 받은 값은 모든 기기가 함께 쓰고, 막히면 바로 멈춘 뒤 다른 곳으로 넘어간다.
+PRICE_TTL_SEC = 600       # 시세를 다시 묻는 간격 (야후 시세 자체가 15분 지연)
+PRICE_RETRY_SEC = 60      # 새로고침을 연달아 눌러도 1분에 한 번만
+PRICE_KEEP_SEC = 3600     # 장중에 조회가 막히면 이 시간까지만 이전 시세를 보여 준다
+OPTION_TTL_SEC = 1800     # 장중에 옵션을 다시 받을 수 있는 간격
+YAHOO_REST_SEC = 600      # 야후가 막으면 쉬는 시간
+OCC_REST_SEC = 1800       # OCC가 막으면 쉬는 시간
+OPTION_KEEP_DAYS = 5      # 이전 스캔값을 보여 줄 수 있는 최대 기간
+SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
+OCC_URL = "https://marketdata.theocc.com/series-search"  # OCC가 스크립트용으로 안내하는 주소 (Batch Processing)
+
+try:
+    US_TZ = ZoneInfo("America/New_York")
+except Exception:
+    US_TZ = timezone(timedelta(hours=-5))
+
+US_HOLIDAYS = {
+    "2026-12-25", "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+    "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
+}
+
+
+@st.cache_resource(show_spinner=False)
+def _market_store() -> dict:
+    """이 앱을 여는 모든 기기·탭이 함께 쓰는 기억 장소. 앱이 재시작되면 비워진다."""
+    return {
+        "px_lock": threading.RLock(), "opt_lock": threading.RLock(),
+        "px": {}, "opt": {}, "exp": {}, "chain": {}, "occ": {}, "iv": {}, "fail": {}, "rest": {},
+        "count": {"yahoo": 0, "occ": 0},
+    }
+
+
+def _resting(who: str) -> float:
+    """막혀서 쉬는 중이면 다시 물어볼 시각, 아니면 0."""
+    until = _market_store()["rest"].get(who, 0.0)
+    return until if until > time.time() else 0.0
+
+
+def _rest(who: str, sec: float):
+    _market_store()["rest"][who] = time.time() + sec
+
+
+def _count(who: str, n: int = 1):
+    _market_store()["count"][who] += n
+
+
+def _is_us_trading_day(d) -> bool:
+    return d.weekday() < 5 and d.isoformat() not in US_HOLIDAYS
+
+
+def us_market_open(now: datetime | None = None) -> bool:
+    """정규장 시간인지 (15분 지연분을 더해 9:30–16:20)."""
+    now = now or datetime.now(US_TZ)
+    return _is_us_trading_day(now.date()) and 570 <= now.hour * 60 + now.minute < 980
+
+
+# 옵션 자동 업데이트는 거래일마다 2번: 장 시작 전(미결제약정이 갱신된 아침 8시) · 장 마감 후(16:20). 미국 동부 시간.
+UPDATE_MARKS = ((8, 0, "장 시작 전"), (16, 20, "장 마감 후"))
+
+
+def last_data_change(now: datetime | None = None, close_only: bool = False) -> float:
+    """가장 최근에 지나간 업데이트 시각."""
+    now = now or datetime.now(US_TZ)
+    for back in range(12):
+        d = now.date() - timedelta(days=back)
+        if not _is_us_trading_day(d):
+            continue
+        for hh, mm, _ in reversed(UPDATE_MARKS[1:] if close_only else UPDATE_MARKS):
+            t = datetime(d.year, d.month, d.day, hh, mm, tzinfo=US_TZ)
+            if t <= now:
+                return t.timestamp()
+    return 0.0
+
+
+def next_data_change(now: datetime | None = None) -> tuple[float, str]:
+    """다음 업데이트 시각과 이름."""
+    now = now or datetime.now(US_TZ)
+    for ahead in range(12):
+        d = now.date() + timedelta(days=ahead)
+        if not _is_us_trading_day(d):
+            continue
+        for hh, mm, name in UPDATE_MARKS:
+            t = datetime(d.year, d.month, d.day, hh, mm, tzinfo=US_TZ)
+            if t > now:
+                return t.timestamp(), name
+    return 0.0, ""
+
+
+def mark_kst(i: int) -> str:
+    """업데이트 시각을 한국 시간으로 (서머타임이면 1시간 빨라진다)."""
+    hh, mm, _ = UPDATE_MARKS[i]
+    return datetime.now(US_TZ).replace(hour=hh, minute=mm).astimezone(KST).strftime("%H:%M")
+
+
+def kst_text(ts: float, fmt: str = "%m/%d %H:%M KST") -> str:
+    return datetime.fromtimestamp(ts, KST).strftime(fmt)
+
+
+def norm_symbol(raw: str) -> str:
+    """$NVDA → NVDA, brk.b → BRK-B (야후 표기)."""
+    s = re.sub(r"[^A-Z0-9.\-^=]", "", str(raw).strip().upper())
+    return re.sub(r"^([A-Z]{1,5})\.([A-Z])$", r"\1-\2", s)
+
+
+def _price_row(sym: str, closes: pd.Series, day_high: float | None, ts: float) -> dict:
+    spot = float(closes.iloc[-1])
+    prev = float(closes.iloc[-2]) if len(closes) >= 2 else spot
+    n = len(closes)
+    over5_streak = 0
+    if sym == "^TNX":
+        scaled = closes / 10.0 if spot > 20.0 else closes
+        for v in reversed(scaled.values):
+            if v >= 5.0:
+                over5_streak += 1
+            else:
+                break
+    return {
+        "spot": spot,
+        "prev": prev,
+        "day_high": float(day_high) if day_high else spot,
+        "chg_pct": ((spot - prev) / prev * 100.0) if prev else 0.0,
+        "hv20": compute_hv20(closes),
+        "bars": n,
+        "sma20": float(closes.tail(20).mean()) if n >= 20 else None,
+        "sma50": float(closes.tail(50).mean()) if n >= 50 else None,
+        "sma200": float(closes.tail(200).mean()) if n >= 200 else None,
+        "prev_sma50": float(closes.iloc[:-1].tail(50).mean()) if n >= 51 else None,
+        "prev_sma200": float(closes.iloc[:-1].tail(200).mean()) if n >= 201 else None,
+        "over5_streak": over5_streak,
+        "last_date": str(closes.index[-1].date()),
+        "fetched_kst": kst_text(ts, "%Y-%m-%d %H:%M KST"),
+    }
+
+
+def _yahoo_spark(symbols: list[str]) -> tuple[dict, str]:
+    """야후 묶음 시세: 요청 1번에 20종목의 1년 치 종가. 로그인 열쇠가 필요 없어 잘 막히지 않는다."""
+    out = {}
+    try:
+        http = yf.Ticker("QQQ")._data._session  # yfinance가 쓰는 접속 통로를 그대로 사용
+        for i in range(0, len(symbols), 20):
+            _count("yahoo")
+            resp = http.get(SPARK_URL, params={"symbols": ",".join(symbols[i:i + 20]), "range": "1y", "interval": "1d"}, timeout=12)
+            if resp.status_code == 429:
+                return out, "blocked"
+            if resp.status_code != 200:
+                return out, "error"
+            for item in resp.json()["spark"]["result"] or []:
+                body = (item.get("response") or [{}])[0]
+                stamps = body.get("timestamp") or []
+                closes = ((body.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+                if not stamps or len(stamps) != len(closes):
+                    continue
+                meta = body.get("meta") or {}
+                try:
+                    tz = ZoneInfo(meta.get("exchangeTimezoneName") or "America/New_York")
+                except Exception:  # 서버에 시간대 자료가 없을 때
+                    tz = timezone(timedelta(seconds=int(meta.get("gmtoffset") or -18000)))
+                days = pd.to_datetime(stamps, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize()
+                ser = pd.to_numeric(pd.Series(closes, index=days), errors="coerce").dropna()
+                ser = ser[~ser.index.duplicated(keep="last")]
+                if ser.empty:
+                    continue
+                high, mkt = meta.get("regularMarketDayHigh"), meta.get("regularMarketTime")
+                same_day = bool(mkt) and pd.Timestamp(mkt, unit="s", tz="UTC").tz_convert(tz).date() == ser.index[-1].date()
+                out[item["symbol"]] = (ser, float(high) if high and same_day else None)
+        return out, "ok"
+    except Exception as e:
+        return out, "blocked" if _is_rate_limit_err(e) else "error"
+
+
+def _yahoo_history(symbols: list[str]) -> tuple[dict, str]:
+    """묶음 시세가 안 될 때만 쓰는 예비 방법: 한 종목씩 묻되, 막히는 순간 바로 멈춘다."""
+    out, t0 = {}, time.monotonic()
+    for sym in symbols:
+        if time.monotonic() - t0 > 25:
+            break
+        _count("yahoo")
+        try:
+            h = yf.Ticker(sym).history(period="1y", interval="1d", auto_adjust=False)
+            ser = pd.to_numeric(h["Close"], errors="coerce").dropna() if h is not None and "Close" in h else pd.Series(dtype=float)
+            if len(ser):
+                highs = pd.to_numeric(h["High"], errors="coerce").dropna() if "High" in h else ser
+                out[sym] = (ser, float(highs.iloc[-1]) if len(highs) else None)
+        except Exception as e:
+            if _is_rate_limit_err(e):
+                return out, "blocked"
+    return out, "ok" if out else "error"
+
+
+def _alpaca_prices(symbols: list[str]) -> tuple[dict, str]:
+    """야후가 시세까지 막을 때만 쓰는 예비 통로. Secrets에 alpaca_key / alpaca_secret이 있을 때만 동작한다."""
+    key, secret = find_secret("alpaca_key"), find_secret("alpaca_secret")
+    if not key or not secret:
+        return {}, "no_key"
+    names = {s.replace("-", "."): s for s in symbols if re.fullmatch(r"[A-Z]{1,5}(-[A-Z])?", s)}
+    if not names:
+        return {}, "ok"
+    now, store = datetime.now(timezone.utc), _market_store()
+    for feed in ("iex",) if store.get("alpaca_iex") else ("sip", "iex"):  # 전 거래소(15분 전까지) → 권한이 없으면 IEX
+        bars, token = {}, None
+        try:
+            for _ in range(5):
+                query = {
+                    "symbols": ",".join(names), "timeframe": "1Day", "adjustment": "split", "feed": feed, "limit": 10000,
+                    "start": (now - timedelta(days=370)).strftime("%Y-%m-%d"),
+                    "end": (now - timedelta(minutes=16)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                if token:
+                    query["page_token"] = token
+                req = urllib.request.Request(
+                    f"https://data.alpaca.markets/v2/stocks/bars?{urllib.parse.urlencode(query)}",
+                    headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret},
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                for name, rows in (body.get("bars") or {}).items():
+                    bars.setdefault(name, []).extend(rows)
+                token = body.get("next_page_token")
+                if not token:
+                    break
+        except urllib.error.HTTPError as e:
+            if e.code == 403 and feed == "sip":
+                store["alpaca_iex"] = True
+                continue
+            return {}, "bad_key" if e.code in (401, 403) else "blocked"
+        except Exception:
+            return {}, "error"
+        out = {}
+        for name, rows in bars.items():
+            if name in names and rows:
+                days = [pd.Timestamp(r["t"]).tz_convert("America/New_York").tz_localize(None).normalize() for r in rows]
+                out[names[name]] = (pd.Series([float(r["c"]) for r in rows], index=days), float(rows[-1]["h"]))
+        return out, "ok"
+    return {}, "error"
+
+
+def load_prices(symbols: list[str], force: bool = False) -> str:
+    """필요한 시세만 공용 저장소에 채운다. 반환: ok | blocked | error"""
+    store = _market_store()
+    with store["px_lock"]:
+        now = time.time()
+        max_age = PRICE_RETRY_SEC if force else PRICE_TTL_SEC
+        if store.get("px_slow"):  # 묶음 시세가 안 되는 동안은 한 종목씩 물어야 하므로 간격을 늘린다
+            max_age = PRICE_TTL_SEC if force else PRICE_KEEP_SEC
+        need = [s for s in dict.fromkeys(symbols) if now - store["px"].get(s, {}).get("tried", 0.0) >= max_age]
+        if not need:
+            return "blocked" if _resting("yahoo_px") else "ok"
+        got, status = ({}, "blocked") if _resting("yahoo_px") else _yahoo_spark(need)
+        if not _resting("yahoo_px"):
+            store["px_slow"] = status == "error"
+        if status == "error":
+            more, status = _yahoo_history([s for s in need if s not in got])
+            got.update(more)
+        if status != "ok" and not _resting("yahoo_px"):
+            _rest("yahoo_px", 300 if status == "blocked" else 60)
+        spare = {}
+        if status != "ok" and not _resting("alpaca"):
+            spare, spare_status = _alpaca_prices([s for s in need if s not in got])
+            store["alpaca_bad"] = spare_status == "bad_key"
+            if spare_status != "ok":
+                _rest("alpaca", 300)
+        for s in need:
+            entry = store["px"].setdefault(s, {"ts": 0.0, "row": None})
+            hit = got.get(s) or spare.get(s)
+            if hit:
+                entry.update(ts=now, row={**_price_row(s, hit[0], hit[1], now), "src": "yahoo" if s in got else "alpaca"})
+            if hit or status == "ok":
+                entry["tried"] = now
+        return status
+
+
+def _price_usable(ts: float) -> bool:
+    """이전에 받은 시세를 아직 보여 줘도 되는지. 장이 닫혀 있으면 마감 뒤에 받은 값은 계속 맞다."""
+    if time.time() - ts < PRICE_KEEP_SEC:
+        return True
+    return not us_market_open() and ts >= last_data_change(close_only=True)
+
+
+def price_row(symbol: str) -> dict | None:
+    e = _market_store()["px"].get(symbol)
+    return e["row"] if e and e["row"] and _price_usable(e["ts"]) else None
+
+
+def fetch_all_market_prices(watch_tuple: tuple[str, ...], force: bool = False) -> dict:
     symbols = list(dict.fromkeys(
         ["QQQ"]
         + list(watch_tuple)
@@ -816,60 +1105,15 @@ def fetch_all_market_prices(watch_tuple: tuple[str, ...]) -> dict:
         + [t for s in KR_MARKET_SPECS for t in s["tickers"]]
         + list(SECTOR_ETFS.keys())
     ))
-    out = {}
-    fetched_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
-    try:
-        raw = yf.download(
-            symbols,
-            period="1y",
-            interval="1d",
-            group_by="ticker",
-            auto_adjust=False,
-            progress=False,
-            threads=False,
-        )
-        for sym in symbols:
-            closes = _extract_col_series(raw, sym, "Close")
-            highs = _extract_col_series(raw, sym, "High")
-            if len(closes) >= 1:
-                spot = float(closes.iloc[-1])
-                prev = float(closes.iloc[-2]) if len(closes) >= 2 else spot
-                day_high = float(highs.iloc[-1]) if len(highs) >= 1 else spot
-                chg_pct = ((spot - prev) / prev * 100.0) if prev else 0.0
-                sma20 = float(closes.tail(20).mean()) if len(closes) >= 20 else None
-                sma50 = float(closes.tail(50).mean()) if len(closes) >= 50 else None
-                sma200 = float(closes.tail(200).mean()) if len(closes) >= 200 else None
-                prev_sma50 = float(closes.iloc[:-1].tail(50).mean()) if len(closes) >= 51 else None
-                prev_sma200 = float(closes.iloc[:-1].tail(200).mean()) if len(closes) >= 201 else None
-
-                over5_streak = 0
-                if sym == "^TNX":
-                    scaled = closes / 10.0 if spot > 20.0 else closes
-                    for v in reversed(scaled.values):
-                        if v >= 5.0:
-                            over5_streak += 1
-                        else:
-                            break
-
-                out[sym] = {
-                    "spot": spot,
-                    "prev": prev,
-                    "day_high": day_high,
-                    "chg_pct": chg_pct,
-                    "hv20": compute_hv20(closes),
-                    "bars": len(closes),
-                    "sma20": sma20,
-                    "sma50": sma50,
-                    "sma200": sma200,
-                    "prev_sma50": prev_sma50,
-                    "prev_sma200": prev_sma200,
-                    "over5_streak": over5_streak,
-                    "last_date": str(closes.index[-1].date()),
-                    "fetched_kst": fetched_kst,
-                }
-    except Exception:
-        pass
-    out["_meta"] = {"fetched_kst": fetched_kst}
+    status = load_prices(symbols, force)
+    store = _market_store()
+    out = {s: row for s in symbols if (row := price_row(s))}
+    times = [store["px"][s]["ts"] for s in ["QQQ", *watch_tuple] if s in out]
+    got_at = min(times) if times else time.time()
+    out["_meta"] = {
+        "fetched_kst": kst_text(got_at, "%Y-%m-%d %H:%M KST"),
+        "late": bool(times) and status != "ok" and time.time() - got_at >= PRICE_TTL_SEC,
+    }
     return out
 
 
@@ -1024,7 +1268,9 @@ def fmt_chg(chg_pct: float | None, digits: int = 2) -> str:
 def option_source_text(r: dict) -> str:
     state = r.get("opt_state", "live")
     if state == "live":
-        return f"최신 스캔 ({r['scan_time']})" if r.get("scan_time") else "최신 스캔"
+        return f"야후 옵션 ({r['scan_time']} 업데이트)" if r.get("scan_time") else "야후 옵션"
+    if state == "occ":
+        return f"OCC 공식 미결제약정 ({r.get('scan_time', '')} 업데이트) · 주의선은 추정"
     if state == "prev":
         return f"이전 스캔값 ({r.get('scan_time', '')})"
     if state == "hv_fallback":
@@ -1057,7 +1303,9 @@ def pc_ratio_short(oi_pc: float) -> str:
     return f"📈 콜({oi_pc:.2f})"
 
 
-def vol_temp_label(atm_iv: float, hv20: float | None) -> str:
+def vol_temp_label(atm_iv: float, hv20: float | None, estimated: bool = False) -> str:
+    if estimated:
+        return "⚪ 변동성 판정 보류 (추정값)"
     if hv20 is None or hv20 <= 0:
         return "⚪ 변동성 비교 못함"
     diff = atm_iv - hv20
@@ -1135,185 +1383,49 @@ def _is_rate_limit_err(exc: Exception) -> bool:
     return any(k in s for k in ("429", "too many requests", "rate limit", "ratelimit"))
 
 
-def _ttl_cache_get(bucket: str, key: str, ttl_sec: int):
-    store = st.session_state.setdefault(bucket, {})
-    entry = store.get(key)
-    if entry and (time.time() - entry["ts"]) < ttl_sec:
-        return entry["val"]
-    return None
+def _chain_table(calls: pd.DataFrame, puts: pd.DataFrame) -> tuple[pd.DataFrame, float] | None:
+    """야후 만기표를 행사가별 콜·풋 표로 정리한다. 반환: (표, 대표 변동성)"""
+    if calls is None or puts is None or (calls.empty and puts.empty):
+        return None
+    calls, puts = calls.copy(), puts.copy()
+    for df in (calls, puts):
+        for col in ("openInterest", "volume", "impliedVolatility", "strike"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+        if "strike" in df.columns:
+            df["strike"] = df["strike"].round(2)
+
+    valid_ivs = pd.concat([
+        calls.loc[calls["impliedVolatility"] > 0.05, "impliedVolatility"],
+        puts.loc[puts["impliedVolatility"] > 0.05, "impliedVolatility"],
+    ])
+    fallback_iv = float(valid_ivs.median()) if len(valid_ivs) > 0 else 0.35
+
+    sides = []
+    for df, p in ((calls, "c"), (puts, "p")):
+        if df.empty:
+            sides.append(pd.DataFrame(columns=["strike", f"{p}_oi", f"{p}_vol", f"{p}_iv"]))
+            continue
+        sub = df[["strike", "openInterest", "volume", "impliedVolatility"]].copy()
+        sub["iv"] = np.where(sub["impliedVolatility"] > 0.05, sub["impliedVolatility"], fallback_iv)
+        sides.append(sub.groupby("strike", as_index=False).agg(
+            **{f"{p}_oi": ("openInterest", "sum"), f"{p}_vol": ("volume", "sum"), f"{p}_iv": ("iv", "mean")}
+        ))
+    table = pd.merge(sides[0], sides[1], on="strike", how="outer").fillna(0.0).sort_values("strike")
+    if table.empty:
+        return None
+    table["c_iv"] = np.where(table["c_iv"] > 0.05, table["c_iv"], fallback_iv)
+    table["p_iv"] = np.where(table["p_iv"] > 0.05, table["p_iv"], fallback_iv)
+    return table, fallback_iv
 
 
-def _ttl_cache_set(bucket: str, key: str, val):
-    store = st.session_state.setdefault(bucket, {})
-    store[key] = {"ts": time.time(), "val": val}
-
-
-def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, force: bool = False):
-    cache_key = symbol.upper()
-    if not force:
-        hit = _ttl_cache_get("_ticker_meta_cache", cache_key, ttl_sec=300)
-        if hit and hit.get("expirations"):
-            return hit
-
-    spot, prev, day_high, chg_pct, hv20, last_date = None, None, None, 0.0, None, ""
-    sma20, sma50, sma200, bars = None, None, None, 0
-    err_reason = ""
-
-    if cached_price and isinstance(cached_price, dict) and "spot" in cached_price:
-        spot = cached_price["spot"]
-        prev = cached_price.get("prev", spot)
-        day_high = cached_price.get("day_high", spot)
-        chg_pct = cached_price.get("chg_pct", 0.0)
-        hv20 = cached_price.get("hv20")
-        last_date = cached_price.get("last_date", "")
-        sma20 = cached_price.get("sma20")
-        sma50 = cached_price.get("sma50")
-        sma200 = cached_price.get("sma200")
-        bars = cached_price.get("bars", 0)
-
-    tk = yf.Ticker(symbol)
-
-    if spot is None:
-        try:
-            df_dl = yf.download(symbol, period="1y", interval="1d", auto_adjust=False, progress=False, threads=False)
-            closes = _extract_col_series(df_dl, symbol, "Close")
-            highs = _extract_col_series(df_dl, symbol, "High")
-            if len(closes) >= 1:
-                spot = float(closes.iloc[-1])
-                prev = float(closes.iloc[-2]) if len(closes) >= 2 else spot
-                day_high = float(highs.iloc[-1]) if len(highs) >= 1 else spot
-                chg_pct = ((spot - prev) / prev * 100.0) if prev else 0.0
-                hv20 = compute_hv20(closes)
-                bars = len(closes)
-                sma20 = float(closes.tail(20).mean()) if bars >= 20 else None
-                sma50 = float(closes.tail(50).mean()) if bars >= 50 else None
-                sma200 = float(closes.tail(200).mean()) if bars >= 200 else None
-                last_date = str(closes.index[-1].date())
-        except Exception as e:
-            if _is_rate_limit_err(e):
-                err_reason = "rate_limit"
-
-    if spot is None:
-        try:
-            hist = tk.history(period="3mo")
-            if hist is not None and not hist.empty:
-                closes = hist["Close"].dropna()
-                highs = hist["High"].dropna() if "High" in hist.columns else closes
-                if not closes.empty:
-                    spot = float(closes.iloc[-1])
-                    prev = float(closes.iloc[-2]) if len(closes) >= 2 else spot
-                    day_high = float(highs.iloc[-1]) if not highs.empty else spot
-                    chg_pct = ((spot - prev) / prev * 100.0) if prev else 0.0
-                    hv20 = compute_hv20(closes)
-                    bars = len(closes)
-                    sma20 = float(closes.tail(20).mean()) if bars >= 20 else None
-                    sma50 = float(closes.tail(50).mean()) if bars >= 50 else None
-                    last_date = str(closes.index[-1].date())
-        except Exception as e:
-            if _is_rate_limit_err(e):
-                err_reason = "rate_limit"
-
-    if spot is None:
-        try:
-            fi = tk.fast_info
-            lp = fi.get("lastPrice") or fi.get("last_price")
-            pc = fi.get("previousClose") or fi.get("previous_close")
-            if lp:
-                spot = float(lp)
-                prev = float(pc) if pc else spot
-                day_high = spot
-                chg_pct = ((spot - prev) / prev * 100.0) if prev else 0.0
-        except Exception as e:
-            if _is_rate_limit_err(e):
-                err_reason = "rate_limit"
-
-    if spot is None:
-        return {"ok": False, "err_reason": err_reason or "not_found"}
-
-    expirations, opt_err = [], ""
-    for attempt in range(2):
-        try:
-            exps = tk.options
-            if exps:
-                expirations = list(exps)
-                break
-        except Exception as e:
-            opt_err = "rate_limit" if _is_rate_limit_err(e) else "opt_error"
-            if attempt == 0:
-                time.sleep(0.5)
-
-    meta = {
-        "ok": True,
-        "symbol": symbol,
-        "spot": float(spot),
-        "prev": float(prev) if prev is not None else float(spot),
-        "day_high": float(day_high) if day_high is not None else float(spot),
-        "chg_pct": float(chg_pct),
-        "hv20": hv20,
-        "bars": bars,
-        "sma20": sma20,
-        "sma50": sma50,
-        "sma200": sma200,
-        "last_date": last_date,
-        "expirations": expirations,
-        "opt_err": opt_err,
-    }
-    if expirations:
-        _ttl_cache_set("_ticker_meta_cache", cache_key, meta)
-    return meta
-
-
-def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, force: bool = False):
-    ckey = f"{symbol}|{expiry}|{'W' if wide else 'N'}"
-    if not force:
-        hit = _ttl_cache_get("_opt_horizon_cache", ckey, ttl_sec=600)
-        if hit is not None:
-            return hit
-
+def _analyze_chain(table: pd.DataFrame, fallback_iv: float, spot: float, expiry: str, wide: bool, extra: dict) -> dict | None:
+    """행사가별 표에서 바닥·천장·주의선·예상 변동폭을 계산한다 (데이터 출처와 무관하게 같은 계산)."""
     try:
-        chain = yf.Ticker(symbol).option_chain(expiry)
-        calls, puts = chain.calls.copy(), chain.puts.copy()
-        for df in (calls, puts):
-            for col in ("openInterest", "volume", "impliedVolatility", "strike"):
-                if col in df.columns:
-                    df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
-            if "strike" in df.columns:
-                df["strike"] = df["strike"].round(2)
-
-        if calls.empty and puts.empty:
-            return None
-
+        df = table.copy()
         dte = get_dte(expiry)
         T = dte / 365.0
         r = 0.0425
-
-        valid_ivs = pd.concat([
-            calls.loc[calls["impliedVolatility"] > 0.05, "impliedVolatility"],
-            puts.loc[puts["impliedVolatility"] > 0.05, "impliedVolatility"],
-        ])
-        fallback_iv = float(valid_ivs.median()) if len(valid_ivs) > 0 else 0.35
-
-        c_sub = calls[["strike", "openInterest", "volume", "impliedVolatility"]].copy() if not calls.empty else pd.DataFrame(columns=["strike", "openInterest", "volume", "impliedVolatility"])
-        p_sub = puts[["strike", "openInterest", "volume", "impliedVolatility"]].copy() if not puts.empty else pd.DataFrame(columns=["strike", "openInterest", "volume", "impliedVolatility"])
-
-        if not c_sub.empty:
-            c_sub["c_iv"] = np.where(c_sub["impliedVolatility"] > 0.05, c_sub["impliedVolatility"], fallback_iv)
-            c_grp = c_sub.groupby("strike", as_index=False).agg(c_oi=("openInterest", "sum"), c_vol=("volume", "sum"), c_iv=("c_iv", "mean"))
-        else:
-            c_grp = pd.DataFrame(columns=["strike", "c_oi", "c_vol", "c_iv"])
-
-        if not p_sub.empty:
-            p_sub["p_iv"] = np.where(p_sub["impliedVolatility"] > 0.05, p_sub["impliedVolatility"], fallback_iv)
-            p_grp = p_sub.groupby("strike", as_index=False).agg(p_oi=("openInterest", "sum"), p_vol=("volume", "sum"), p_iv=("p_iv", "mean"))
-        else:
-            p_grp = pd.DataFrame(columns=["strike", "p_oi", "p_vol", "p_iv"])
-
-        df = pd.merge(c_grp, p_grp, on="strike", how="outer").fillna(0.0).sort_values("strike")
-        if df.empty:
-            return None
-
-        df["c_iv"] = np.where(df["c_iv"] > 0.05, df["c_iv"], fallback_iv)
-        df["p_iv"] = np.where(df["p_iv"] > 0.05, df["p_iv"], fallback_iv)
 
         c_gam = bs_gamma(spot, df["strike"].values, T, r, df["c_iv"].values)
         p_gam = bs_gamma(spot, df["strike"].values, T, r, df["p_iv"].values)
@@ -1389,9 +1501,7 @@ def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, f
         tot_c_oi, tot_p_oi = float(df["c_oi"].sum()), float(df["p_oi"].sum())
         tot_oi = int(tot_c_oi + tot_p_oi)
 
-        out = {
-            "source": "최신 옵션 스캔 (Yahoo 추정 · 15분 지연)",
-            "opt_state": "live",
+        return {
             "low_liquidity": tot_oi < LOW_LIQ_OI_THRESHOLD,
             "tot_oi": tot_oi,
             "expiry": expiry, "dte": dte, "atm_iv": atm_iv * 100.0,
@@ -1402,11 +1512,270 @@ def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, f
             "vol_pc": (tot_p_vol / tot_c_vol) if tot_c_vol > 0 else 0.0,
             "oi_pc": (tot_p_oi / tot_c_oi) if tot_c_oi > 0 else 0.0,
             "near_df": near,
+            **extra,
         }
-        _ttl_cache_set("_opt_horizon_cache", ckey, out)
-        return out
     except Exception:
         return None
+
+
+LIVE_TAG = {"source": "최신 옵션 스캔 (Yahoo 추정 · 15분 지연)", "opt_state": "live"}
+
+
+def option_fresh(ts: float) -> bool:
+    """다시 받을 필요가 없는지. 장중엔 30분, 장이 닫혀 있으면 값이 바뀌는 시각까지."""
+    if us_market_open():
+        return time.time() - ts < OPTION_TTL_SEC
+    return ts >= last_data_change()
+
+
+# ---------- ① 야후 ----------
+def _yahoo_chain(symbol: str, expiry: str, tk=None) -> tuple[tuple | None, str]:
+    """만기표 1장 = 요청 1번. (예전에는 만기 목록까지 매번 다시 받아 2번이었다)"""
+    store = _market_store()
+    hit = store["chain"].get((symbol, expiry))
+    if hit and option_fresh(hit["ts"]):
+        return hit["table"], "ok"
+    try:
+        if tk is None:
+            tk = yf.Ticker(symbol)
+            saved = store["exp"].get(symbol)
+            if saved:
+                tk._expirations = dict(saved["map"])
+        _count("yahoo")
+        ch = tk.option_chain(expiry)
+        table = _chain_table(ch.calls, ch.puts)
+        if table is None or float(table[0]["c_oi"].sum() + table[0]["p_oi"].sum()) <= 0:
+            return None, "empty"
+        store["chain"][(symbol, expiry)] = {"ts": time.time(), "table": table}
+        return table, "ok"
+    except Exception as e:
+        return None, "blocked" if _is_rate_limit_err(e) else "error"
+
+
+def _yahoo_chains(symbol: str) -> tuple[dict | None, str]:
+    """단기·중장기 만기표 2장. 처음 보는 종목만 만기 목록을 1번 더 묻는다."""
+    store = _market_store()
+    status = "empty"
+    for use_saved in (True, False):
+        tk = yf.Ticker(symbol)
+        saved = store["exp"].get(symbol)
+        try:
+            if use_saved:
+                if not saved or time.time() - saved["ts"] > 3 * 86400:
+                    continue
+                tk._expirations = dict(saved["map"])
+            else:
+                _count("yahoo")
+            today = datetime.now(US_TZ).date().isoformat()
+            exps = sorted(e for e in tk.options if e >= today)
+        except Exception as e:
+            return None, "blocked" if _is_rate_limit_err(e) else "error"
+        if not exps:
+            continue
+        s_exp, l_exp = pick_short_and_long_expiries(exps)
+        out = {"exps": exps}
+        for key, exp in (("s", s_exp), ("l", l_exp)):
+            table, status = _yahoo_chain(symbol, exp, tk)
+            if table is None:
+                break
+            out[key] = (exp, *table)
+        if "l" in out:
+            known = dict(getattr(tk, "_expirations", None) or {})  # 라이브러리가 바뀌어 없어지면 그냥 매번 1번 더 묻는다
+            if known:
+                store["exp"][symbol] = {"ts": time.time(), "map": known}
+            return out, "ok"
+        if status != "empty":
+            return None, status
+    return None, status
+
+
+# ---------- ② OCC (미국 옵션 청산소) ----------
+def _occ_table(symbol: str) -> tuple[pd.DataFrame | None, str]:
+    """전 만기 미결제약정을 요청 1번에 받는다. 하루 한 번만 바뀌는 값이라 종목당 하루 1–2번이면 충분하다."""
+    store = _market_store()
+    hit = store["occ"].get(symbol)
+    if hit and hit["ts"] >= last_data_change():
+        return hit["df"], hit["status"]
+    code = re.sub(r"[^A-Z0-9]", "", symbol)
+    try:
+        _count("occ")
+        req = urllib.request.Request(
+            f"{OCC_URL}?{urllib.parse.urlencode({'symbolType': 'U', 'symbol': code})}",
+            headers={"User-Agent": f"Mozilla/5.0 (compatible; option-radar/{APP_VERSION}; personal use)"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            lines = resp.read(12_000_000).decode("utf-8", "replace").splitlines()
+    except urllib.error.HTTPError as e:
+        return None, "blocked" if e.code in (401, 403, 429) else "error"
+    except Exception:
+        return None, "error"
+
+    head = next((i for i, ln in enumerate(lines) if ln.startswith("ProductSymbol")), None)
+    if head is None:
+        status = "none" if any("no data" in ln.lower() for ln in lines[:20]) else "error"
+        if status == "none":
+            store["occ"][symbol] = {"ts": time.time(), "df": None, "status": "none"}
+        return None, status
+    today = datetime.now(US_TZ).date()
+    last_day = today + timedelta(days=400)
+    rows = []
+    for ln in lines[head + 1:]:
+        f = [x.strip() for x in ln.split("\t") if x.strip()]
+        if len(f) != 10 or f[0] != code:  # 특수계약(1NVDA, NVDA1 등) 제외
+            continue
+        try:
+            exp = datetime(int(f[1]), int(f[2]), int(f[3])).date()
+            if today <= exp <= last_day:
+                rows.append((exp.isoformat(), round(float(f"{int(f[4])}.{f[5]}"), 2), float(f[7].replace(",", "")), float(f[8].replace(",", ""))))
+        except ValueError:
+            continue
+    if not rows:
+        return None, "error"
+    df = pd.DataFrame(rows, columns=["expiry", "strike", "c_oi", "p_oi"]).groupby(["expiry", "strike"], as_index=False).sum()
+    store["occ"][symbol] = {"ts": time.time(), "df": df, "status": "ok"}
+    return df, "ok"
+
+
+def _guess_iv(symbol: str, hv20: float | None) -> tuple[float, float, str]:
+    """OCC에는 변동성이 없어서 대신 쓸 값: 직전 야후 스캔 → 저장값 → 최근 20일 실제 변동성."""
+    seen = _market_store()["iv"].get(symbol)
+    if seen and time.time() - seen["ts"] < OPTION_KEEP_DAYS * 86400:
+        return seen["s"], seen["l"], f"{kst_text(seen['ts'], '%m/%d')} 야후 변동성"
+    base_age = (datetime.now(KST).date() - datetime.strptime(BASELINE_DATE, "%Y-%m-%d").date()).days
+    if symbol in BASELINE_CHANNELS and base_age <= BASELINE_EXPIRE_DAYS:
+        iv = BASELINE_CHANNELS[symbol]["iv"] / 100.0
+        return iv, iv, f"{BASELINE_DATE[5:].replace('-', '/')} 저장 변동성"
+    if hv20 and hv20 > 5.0:
+        return hv20 / 100.0, hv20 / 100.0, "최근 20일 실제 변동성"
+    return 0.35, 0.35, "평균 변동성 35%"
+
+
+def _occ_chain(df: pd.DataFrame, expiry: str, iv: float) -> tuple[pd.DataFrame, float] | None:
+    sub = df[df["expiry"] == expiry]
+    if sub.empty or float(sub["c_oi"].sum() + sub["p_oi"].sum()) <= 0:
+        return None
+    table = sub[["strike", "c_oi", "p_oi"]].sort_values("strike").reset_index(drop=True)
+    return table.assign(c_vol=0.0, p_vol=0.0, c_iv=iv, p_iv=iv), iv
+
+
+def _occ_chains(symbol: str, hv20: float | None) -> tuple[dict | None, str]:
+    df, status = _occ_table(symbol)
+    if df is None:
+        return None, status
+    exps = sorted(df["expiry"].unique())
+    s_exp, l_exp = pick_short_and_long_expiries(exps)
+    iv_s, iv_l, note = _guess_iv(symbol, hv20)
+    s_t, l_t = _occ_chain(df, s_exp, iv_s), _occ_chain(df, l_exp, iv_l)
+    if s_t is None or l_t is None:
+        return None, "thin"
+    return {"exps": exps, "s": (s_exp, *s_t), "l": (l_exp, *l_t), "iv_note": note}, "ok"
+
+
+# ---------- 순서대로 묻기 ----------
+def _make_entry(chains: dict, state: str, spot: float, ts: float) -> dict | None:
+    tag = dict(LIVE_TAG) if state == "live" else {
+        "source": f"OCC 공식 미결제약정 (전 거래일 결제 기준) · {chains['iv_note']}으로 추정",
+        "opt_state": "occ", "iv_est": True,
+    }
+    sr = _analyze_chain(chains["s"][1], chains["s"][2], spot, chains["s"][0], False, tag)
+    lr = _analyze_chain(chains["l"][1], chains["l"][2], spot, chains["l"][0], True, tag) if chains["l"][0] != chains["s"][0] else sr
+    if not sr or not lr:
+        return None
+    return {"state": state, "ts": ts, "when": kst_text(ts), "spot": spot, "short": sr, "long": lr, "chains": chains}
+
+
+def _ask_options(symbol: str, spot: float, hv20: float | None) -> dict | None:
+    """① 야후 → ② OCC. 막힌 곳은 쉬게 하고, 받은 곳의 값을 돌려준다."""
+    store, why, occ_why, now = _market_store(), "rest", "rest", time.time()
+    if not _resting("yahoo_opt"):
+        chains, why = _yahoo_chains(symbol)
+        entry = _make_entry(chains, "live", spot, now) if chains else None
+        if entry:
+            store["iv"][symbol] = {"ts": now, "s": entry["short"]["atm_iv"] / 100.0, "l": entry["long"]["atm_iv"] / 100.0}
+            store["fail"].pop(symbol, None)
+            return entry
+        why = "empty" if why == "ok" else why
+        if why in ("blocked", "error"):
+            _rest("yahoo_opt", YAHOO_REST_SEC if why == "blocked" else 60)
+    if not _resting("occ"):
+        chains, occ_why = _occ_chains(symbol, hv20)
+        entry = _make_entry(chains, "occ", spot, now) if chains else None
+        if entry:
+            if why == "empty":  # 옵션이 있는 종목인데 야후가 빈손으로 답했다 = 사실상 막힘
+                _rest("yahoo_opt", YAHOO_REST_SEC)
+            store["fail"].pop(symbol, None)
+            return entry
+        if occ_why in ("blocked", "error"):
+            _rest("occ", OCC_REST_SEC if occ_why == "blocked" else 120)
+    # 다시 물어볼 시각: 막힌 거면 10분 뒤, 둘 다 답했는데 쓸 만한 값이 없으면 다음 업데이트 때
+    thin = why == "empty" and occ_why in ("ok", "thin")
+    store["fail"][symbol] = (next_data_change()[0] or now + 86400) if thin else now + YAHOO_REST_SEC
+    if occ_why == "none" and why in ("empty", "rest"):
+        return {"state": "none", "ts": now, "when": kst_text(now), "spot": spot}
+    return None
+
+
+def get_options(symbol: str, spot: float | None, hv20: float | None, mode: str = "peek") -> dict | None:
+    """옵션 지도 한 종목. mode: peek = 저장된 것만 / need = 없거나 오래됐으면 받기 / retry = OCC 값이면 야후도 다시 시도"""
+    store = _market_store()
+    if mode != "peek" and spot:
+        with store["opt_lock"]:
+            e = store["opt"].get(symbol)
+            done = bool(e) and option_fresh(e["ts"]) and (e["state"] != "occ" or mode == "need" or bool(_resting("yahoo_opt")))
+            if not done and (mode == "retry" or time.time() > store["fail"].get(symbol, 0.0)):
+                new = _ask_options(symbol, spot, hv20)
+                if new:
+                    store["opt"][symbol] = new
+    e = store["opt"].get(symbol)
+    if e and e.get("chains") and spot and abs(e["spot"] - spot) > 1e-9:
+        # 옵션표는 그대로 두고 새 주가만 넣어 다시 계산 (요청 0번)
+        again = _make_entry(e["chains"], e["state"], spot, e["ts"])
+        if again:
+            e = store["opt"][symbol] = again
+    return e
+
+
+def entry_state(e: dict | None) -> str:
+    """live / occ = 지금 유효한 값, prev = 이전 스캔값, none = 옵션 없는 종목, '' = 값 없음"""
+    if not e:
+        return ""
+    if e["state"] == "none":
+        return "none" if e["ts"] >= last_data_change() else ""
+    if option_fresh(e["ts"]) or e["ts"] >= last_data_change():
+        return e["state"]
+    return "prev" if time.time() - e["ts"] < OPTION_KEEP_DAYS * 86400 else ""
+
+
+def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False) -> dict | None:
+    """전문가 차트용: 만기 하나만 계산. 야후가 쉬는 중이면 OCC 표를 쓴다 (추가 요청 없음)."""
+    e = _market_store()["opt"].get(symbol) or {}
+    if e.get("state") != "occ" and not _resting("yahoo_opt"):
+        table, why = _yahoo_chain(symbol, expiry)
+        if table is not None:
+            return _analyze_chain(table[0], table[1], spot, expiry, wide, LIVE_TAG)
+        if why == "blocked":
+            _rest("yahoo_opt", YAHOO_REST_SEC)
+    df = (_market_store()["occ"].get(symbol) or {}).get("df")
+    if df is None:
+        return None
+    iv_s, iv_l, _ = _guess_iv(symbol, None)
+    table = _occ_chain(df, expiry, iv_l if wide or get_dte(expiry) > 20 else iv_s)
+    return _analyze_chain(table[0], table[1], spot, expiry, wide, {"source": "OCC", "opt_state": "occ", "iv_est": True}) if table else None
+
+
+def source_status_text() -> str:
+    """화면 맨 아래 진단 줄: 어디가 막혔는지, 몇 번 물었는지."""
+    def one(name, who):
+        until = _resting(who)
+        return f"{name} 쉬는 중({kst_text(until, '%H:%M')}까지)" if until else f"{name} 정상"
+    n = _market_store()["count"]
+    spare = ""
+    if find_secret("alpaca_key"):
+        spare = " · Alpaca 키 오류" if _market_store().get("alpaca_bad") else f" · {one('Alpaca', 'alpaca')}"
+    return (
+        f"🔧 진단: {APP_VERSION} · {one('야후 시세', 'yahoo_px')} · {one('야후 옵션', 'yahoo_opt')} · {one('OCC', 'occ')}{spare}"
+        f" · 서버 켠 뒤 물은 횟수 야후 {n['yahoo']} / OCC {n['occ']}"
+    )
 
 
 def make_hv_fallback_pair(spot: float, hv20: float | None, prev_close: float | None = None, day_high: float | None = None):
@@ -1496,62 +1865,56 @@ def make_fallback_pair(symbol: str, live_price: dict | None, last_good: tuple | 
     return spot, chg_pct, hv20, short_r, long_r
 
 
-def run_watchlist_option_scan_safe(tickers: list[str], price_map: dict, force: bool = False):
-    now_ts = time.time()
-    t_key = tuple(tickers)
-    cached = st.session_state.get("_core_scan_cache")
-    if not force and cached and cached.get("t_key") == t_key and (now_ts - cached["ts"]) < 900:
-        return cached["results"], cached["scanned_time"]
-
-    results = {}
-    scanned_time = datetime.now(KST).strftime("%m/%d %H:%M KST")
-    for sym in tickers:
-        p = price_map.get(sym)
-        meta = fetch_single_ticker_meta(sym, p, force=force)
-        if not meta.get("ok") or not meta.get("expirations"):
-            continue
-        s_exp, l_exp = pick_short_and_long_expiries(meta["expirations"])
-        sr = analyze_horizon(sym, meta["spot"], s_exp, wide=False, force=force)
-        lr = analyze_horizon(sym, meta["spot"], l_exp, wide=True, force=force) if l_exp != s_exp else sr
-        if sr and lr:
-            stamp = {"scan_time": scanned_time, "price_live": True, "prev_close": meta["prev"], "day_high": meta["day_high"]}
-            results[sym] = (meta["spot"], meta["chg_pct"], meta["hv20"], {**sr, **stamp}, {**lr, **stamp})
-            time.sleep(0.25)
-
-    st.session_state["_core_scan_cache"] = {"ts": now_ts, "t_key": t_key, "results": results, "scanned_time": scanned_time}
-    return results, scanned_time
+def options_due(tickers: list[str], price_map: dict) -> list[str]:
+    """자동 업데이트할 종목: 업데이트 시각(장 시작 전·마감 후)이 지났는데 아직 새 값이 없는 것."""
+    store = _market_store()
+    if _resting("yahoo_opt") and _resting("occ"):
+        return []
+    return [
+        s for s in dict.fromkeys(["QQQ"] + list(tickers))
+        if isinstance(price_map.get(s), dict)
+        and entry_state(store["opt"].get(s)) in ("", "prev")
+        and time.time() > store["fail"].get(s, 0.0)
+    ]
 
 
-def build_watchlist_data(tickers: list[str], price_map: dict, force_scan: bool = False) -> tuple[dict, str]:
-    scan_targets = list(dict.fromkeys(["QQQ"] + list(tickers)))
-    last_good = st.session_state.last_good_options
-    fresh, scanned_time = {}, ""
-    if st.session_state.live_scan_done:
-        cached = st.session_state.get("_core_scan_cache")
-        need_run = force_scan or not cached or cached.get("t_key") != tuple(scan_targets) or (time.time() - cached["ts"]) >= 900
-        if need_run:
-            with st.spinner(f"야후에서 {len(scan_targets)}종목 최신 옵션을 순차 스캔 중입니다..."):
-                fresh, scanned_time = run_watchlist_option_scan_safe(scan_targets, price_map, force=force_scan)
-        else:
-            fresh, scanned_time = run_watchlist_option_scan_safe(scan_targets, price_map, force=False)
-        for sym, row in fresh.items():
-            last_good[sym] = (row[0], row[3], row[4])
+def update_options(symbols: list[str], price_map: dict, mode: str, slot, title: str):
+    """한 종목씩 차례로 받는다. 중간에 메뉴를 옮겨도 받은 데까지는 남고, 남은 종목은 이어서 받는다."""
+    store = _market_store()
+    for i, sym in enumerate(symbols, 1):
+        slot.info(f"🔄 {title} ({i}/{len(symbols)} {sym}). 끝나면 화면이 저절로 바뀝니다.")
+        p, n0 = price_map[sym], store["count"]["yahoo"]
+        get_options(sym, p["spot"], p.get("hv20"), mode)
+        if store["count"]["yahoo"] > n0:
+            time.sleep(0.2)
+    slot.empty()
 
+
+def build_watchlist_data(tickers: list[str], price_map: dict) -> dict:
+    """종목별 (주가, 등락, HV20, 단기, 중장기). 저장된 옵션표에 지금 주가를 넣어 계산하며, 새로 묻지 않는다."""
+    targets = list(dict.fromkeys(["QQQ"] + list(tickers)))
     out = {}
-    for sym in scan_targets:
-        if sym in fresh:
-            f_sp, f_cg, f_hv, f_sr, f_lr = fresh[sym]
-            lp = price_map.get(sym)
-            if isinstance(lp, dict) and "spot" in lp:
-                extra = {"prev_close": lp.get("prev"), "day_high": lp.get("day_high", lp["spot"])}
-                out[sym] = (lp["spot"], lp["chg_pct"], lp.get("hv20", f_hv), {**f_sr, **extra}, {**f_lr, **extra})
-            else:
-                out[sym] = fresh[sym]
+    for sym in targets:
+        p = price_map.get(sym) if isinstance(price_map.get(sym), dict) else None
+        e = get_options(sym, p["spot"] if p else None, p.get("hv20") if p else None)
+        state = entry_state(e)
+        if p and state in ("live", "occ"):
+            stamp = {"scan_time": e["when"], "price_live": True, "prev_close": p.get("prev"), "day_high": p.get("day_high", p["spot"])}
+            out[sym] = (p["spot"], p["chg_pct"], p.get("hv20"), {**e["short"], **stamp}, {**e["long"], **stamp})
         else:
-            pair = make_fallback_pair(sym, price_map.get(sym), last_good.get(sym))
+            pair = make_fallback_pair(sym, p, last_good_of(sym, e, state))
             if pair[0] is not None:
                 out[sym] = pair
-    return out, scanned_time
+    return out
+
+
+def last_good_of(symbol: str, e: dict | None, state: str) -> tuple | None:
+    """이전 스캔값. 저장값(BASELINE)보다 오래된 것은 쓰지 않는다."""
+    if state not in ("live", "occ", "prev"):
+        return None
+    if symbol in BASELINE_CHANNELS and kst_text(e["ts"], "%Y-%m-%d") < BASELINE_DATE:
+        return None
+    return e["spot"], {**e["short"], "scan_time": e["when"]}, {**e["long"], "scan_time": e["when"]}
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -1623,14 +1986,15 @@ def _render_single_gauge_row(title: str, sub: str, spot: float, r: dict, box_col
     markers_html.append(f'<div class="gauge-spot-tag" style="left:{p_spot_tag:.1f}%;">현재 ${spot:,.1f}</div>')
 
     is_hv = r.get("opt_state") == "hv_fallback"
+    est = "(추정)" if r.get("iv_est") else ""
     pills = [
         f'<span class="gpill">🟢 {"추정 하단" if is_hv else "바닥"} <b>${r["floor"]:,.1f}</b></span>',
-        f'<span class="gpill">📊 예상 변동폭 <b>${r["em_low"]:,.1f}–${r["em_high"]:,.1f}</b></span>',
+        f'<span class="gpill">📊 예상 변동폭{est} <b>${r["em_low"]:,.1f}–${r["em_high"]:,.1f}</b></span>',
         f'<span class="gpill">🔴 {"추정 상단" if is_hv else "천장"} <b>${r["ceil"]:,.1f}</b></span>',
     ]
     if r.get("alert_line") is not None:
         cush_txt = format_alert_cushion(spot, r["alert_line"])[0] if r.get("price_live", True) else "시세 미수신"
-        pills.append(f'<span class="gpill">⚠️ 주의선 <b>${r["alert_line"]:,.1f}</b> ({html.escape(cush_txt)})</span>')
+        pills.append(f'<span class="gpill">⚠️ 주의선{est} <b>${r["alert_line"]:,.1f}</b> ({html.escape(cush_txt)})</span>')
     if r.get("center") is not None:
         pills.append(f'<span class="gpill">🟣 중심가 <b>${r["center"]:,.1f}</b></span>')
     if target_price is not None:
@@ -1882,7 +2246,7 @@ def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) ->
 
     if short_r.get("opt_state") == "hv_fallback":
         return (
-            f"**{symbol}(${spot:,.2f})**은 현재 야후 옵션 체인을 받아오지 못해, "
+            f"**{symbol}(${spot:,.2f})**은 현재 옵션 데이터를 받지 못해, "
             f"최근 20일 실제 변동성(HV20) 기준으로 **단기 7일 예상 범위(${short_r['floor']:,.1f}–${short_r['ceil']:,.1f})**와 "
             f"**중기 30일 예상 범위(${long_r['floor']:,.1f}–${long_r['ceil']:,.1f})**를 임시 표시했습니다."
         )
@@ -2131,10 +2495,10 @@ watch_tickers = get_active_watchlist()
 for k, v in [
     ("active_ticker", watch_tickers[0] if watch_tickers else "NVDA"),
     ("ticker_input", watch_tickers[0] if watch_tickers else "NVDA"),
-    ("live_scan_done", False),
-    ("force_core_rescan", False),
+    ("force_price", False),
+    ("do_scan", False),
+    ("scan_note", ""),
     ("force_search_ticker", False),
-    ("last_good_options", {}),
 ]:
     if k not in st.session_state:
         st.session_state[k] = v
@@ -2145,10 +2509,7 @@ h1.title("🗺️ 미국주식 쉬운 가격 지도")
 if h2.button("🔄 새로고침", use_container_width=True):
     st.cache_data.clear()
     _fred_memory()["fail_code"] = ""
-    st.session_state.pop("_ticker_meta_cache", None)
-    st.session_state.pop("_opt_horizon_cache", None)
-    if st.session_state.live_scan_done:
-        st.session_state.force_core_rescan = True
+    st.session_state.force_price = True
     st.rerun()
 
 MENU_ITEMS = ["📰 브리핑", "🗺️ 관심종목", "🔍 종목검색", "📅 주요일정"]
@@ -2164,7 +2525,8 @@ cal_rows = get_calendar_rows(cal_dated)
 now_kst_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
 
 if menu != "📅 주요일정":
-    price_map = fetch_all_market_prices(tuple(watch_tickers))
+    price_map = fetch_all_market_prices(tuple(watch_tickers), force=bool(st.session_state.force_price))
+    st.session_state.force_price = False
     macro_data = parse_macro_from_batch(price_map)
     credit_data, credit_hist_df, fred_info = fetch_fred_credit_spreads()
     all_risk_indicators = macro_data + credit_data
@@ -2179,9 +2541,7 @@ if menu != "📅 주요일정":
         fred_why=fred_info["why"],
     )
 
-    do_force = bool(st.session_state.force_core_rescan)
-    st.session_state.force_core_rescan = False
-    core_data, scanned_t = build_watchlist_data(watch_tickers, price_map, force_scan=do_force)
+    core_data = build_watchlist_data(watch_tickers, price_map)
     fetched_kst = price_map.get("_meta", {}).get("fetched_kst", now_kst_str)
 
     no_price = [sym for sym in watch_tickers if sym not in core_data or not core_data[sym][3].get("price_live", True)]
@@ -2193,13 +2553,19 @@ if menu != "📅 주요일정":
         price_line = f'📅 <b>정규장 주가:</b> {html.escape(price_date)} (시간외 미반영 · Yahoo 15분 지연) &nbsp;|&nbsp; '
         if no_price:
             price_line += f'<span class="meta-badge-bad">⛔ 미수신: {", ".join(no_price)}</span> &nbsp;|&nbsp; '
+        if any(price_map[sym].get("src") == "alpaca" for sym in watch_tickers if sym in price_map):
+            price_line += '<span class="meta-badge-warn">🔁 야후가 시세까지 막아 Alpaca에서 받은 값</span> &nbsp;|&nbsp; '
+        if price_map["_meta"].get("late"):
+            price_line += f'<span class="meta-badge-warn">⚠️ 야후 시세가 막혀 {html.escape(fetched_kst[11:16])}에 받은 값</span> &nbsp;|&nbsp; '
 
     by_state = {
         k: [sym for sym in watch_tickers if sym in core_data and core_data[sym][3].get("opt_state", "live") == k]
-        for k in ("live", "prev", "saved", "hv_fallback")
+        for k in ("live", "occ", "prev", "saved", "hv_fallback")
     }
     n_total = len(watch_tickers)
-    n_live = len(by_state["live"])
+    n_ok = len(by_state["live"]) + len(by_state["occ"])
+    ok_times = sorted(core_data[sym][3].get("scan_time", "") for sym in by_state["live"] + by_state["occ"])
+    scanned_t = ok_times[0] if ok_times else ""
     not_live = by_state["prev"] + by_state["saved"] + by_state["hv_fallback"]
     saved_age = max((datetime.now(KST).date() - datetime.strptime(BASELINE_DATE, "%Y-%m-%d").date()).days, 0)
     saved_expired = saved_age > BASELINE_EXPIRE_DAYS
@@ -2211,20 +2577,23 @@ if menu != "📅 주요일정":
             who = f"{n_total}종목 모두" if len(by_state[state]) == n_total else ", ".join(by_state[state])
             old_parts.append(f"{state_name}: {who}")
     old_txt = " · ".join(old_parts)
+    occ_txt = ""
+    if by_state["occ"]:
+        occ_txt = " · 야후가 막혀 OCC로 전환" + ("" if len(by_state["occ"]) == n_total else f": {', '.join(by_state['occ'])}")
 
-    if not st.session_state.live_scan_done:
-        bcls = "meta-badge-bad" if (saved_expired and by_state["saved"]) else "meta-badge-warn"
-        opt_badge_html = f'<span class="{bcls}">⚠️ 옵션: {old_txt or saved_txt} (관심종목 탭에서 최신 스캔)</span>'
-        opt_source_str = old_txt or saved_txt
-    elif n_live == n_total:
-        opt_badge_html = f'<span class="meta-badge-ok">✅ 옵션: 최신 스캔 ({scanned_t} · {n_live}/{n_total}종목)</span>'
-        opt_source_str = f"최신 스캔 ({scanned_t}, 15분 지연)"
-    elif n_live > 0:
-        opt_badge_html = f'<span class="meta-badge-warn">⚠️ 옵션: 일부만 최신 ({scanned_t} · {n_live}/{n_total}종목) · {old_txt}</span>'
-        opt_source_str = f"일부만 최신 스캔 ({scanned_t} · {n_live}/{n_total}종목) · {old_txt}"
+    next_ts, next_name = next_data_change()
+    next_txt = f"다음 {kst_text(next_ts, '%m/%d %H:%M')} {next_name}" if next_ts else ""
+
+    if n_ok == n_total:
+        opt_badge_html = f'<span class="meta-badge-ok">✅ 옵션: {scanned_t} 업데이트 ({n_ok}/{n_total}종목){occ_txt} · {next_txt}</span>'
+        opt_source_str = f"{scanned_t} 업데이트{occ_txt}"
+    elif n_ok > 0:
+        opt_badge_html = f'<span class="meta-badge-warn">⚠️ 옵션: 일부만 업데이트 ({scanned_t} · {n_ok}/{n_total}종목){occ_txt} · {old_txt}</span>'
+        opt_source_str = f"일부만 업데이트 ({scanned_t} · {n_ok}/{n_total}종목){occ_txt} · {old_txt}"
     else:
-        opt_badge_html = f'<span class="meta-badge-bad">⛔ 옵션 스캔 실패 (0/{n_total}종목) · {old_txt}</span>'
-        opt_source_str = f"스캔 실패 · {old_txt}"
+        bcls = "meta-badge-bad" if (saved_expired and by_state["saved"]) else "meta-badge-warn"
+        opt_badge_html = f'<span class="{bcls}">⚠️ 옵션: {old_txt or saved_txt}</span>'
+        opt_source_str = old_txt or saved_txt
 
     st.markdown(
         f'<div class="meta-strip">'
@@ -2234,6 +2603,7 @@ if menu != "📅 주요일정":
         f'</div>',
         unsafe_allow_html=True,
     )
+    update_slot = st.empty()
 
     q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
     q_al = q_s["alert_line"] or q_l["alert_line"]
@@ -2417,9 +2787,11 @@ if menu == "📰 브리핑":
         render_code_wrapped(briefing_txt)
 
     with st.expander("🗞️ 종목별 최신 영문 뉴스 헤드라인 보기", expanded=False):
-        ntk = st.selectbox("뉴스 볼 종목", watch_tickers, index=0)
-        news_list = fetch_ticker_news(ntk, limit=5)
-        if news_list:
+        ntk = st.selectbox("뉴스 볼 종목", watch_tickers, index=None, placeholder="종목을 고르면 그때 불러옵니다")
+        news_list = fetch_ticker_news(ntk, limit=5) if ntk else []
+        if not ntk:
+            st.caption("야후 요청을 아끼려고, 고른 종목의 뉴스만 불러옵니다.")
+        elif news_list:
             for n in news_list:
                 dtag = f"`{n['date']}` " if n["date"] else ""
                 if n["link"]:
@@ -2432,10 +2804,16 @@ if menu == "📰 브리핑":
 
 # ==================== MENU 2: 관심종목 한눈에 (커스텀 URL 북마크 지원) ====================
 elif menu == "🗺️ 관심종목":
-    if st.button(f"🔄 {len(watch_tickers)}종목 최신 옵션 스캔 (Yahoo 15분 지연 · 약 8초)", use_container_width=True, type="primary"):
-        st.session_state.live_scan_done = True
-        st.session_state.force_core_rescan = True
+    st.caption(
+        f"🕘 옵션 바닥·천장은 거래일마다 2번, 장 시작 전(한국 {mark_kst(0)})과 장 마감 후(한국 {mark_kst(1)})에 새로 받습니다. "
+        "그 시각이 지나고 앱을 처음 열 때 자동으로 받으며, 그사이에는 다시 묻지 않습니다. 주가는 앱을 열 때 최신으로 바꿉니다(10분 간격)."
+    )
+    if st.button("🔄 지금 다시 받기 (장중 30분에 한 번)", use_container_width=True):
+        st.session_state.do_scan = True
         st.rerun()
+    if st.session_state.scan_note:
+        st.info(st.session_state.scan_note)
+        st.session_state.scan_note = ""
 
     with st.expander("🔖 내 종목 목록 바꾸기 · 북마크 URL 만들기", expanded=False):
         st.caption("쉼표(,)로 구분해 최대 15개 미국 티커를 넣으면 주소창에 `?tickers=...`가 자동 저장됩니다. 이 주소를 홈 화면에 추가하거나 친구에게 공유하면 각자 종목으로 열립니다.")
@@ -2454,13 +2832,14 @@ elif menu == "🗺️ 관심종목":
                 st.rerun()
         st.code(f"?tickers={','.join(watch_tickers)}", language="text")
 
-    if not st.session_state.live_scan_done:
-        if saved_expired and by_state["saved"]:
-            st.error(f"🚨 현재 옵션 바닥·천장은 **{BASELINE_DATE} 저장값({saved_age}일 지남 · 만료)**입니다. 위 버튼으로 최신 옵션을 스캔하세요.")
-        else:
-            st.warning(f"⚠️ 현재 옵션 바닥·천장은 **{old_txt or saved_txt}**입니다. 최신 옵션 벽으로 갱신하려면 위 버튼을 누르세요.")
-    elif not_live:
-        st.warning(f"⚠️ 이번 스캔에서 옵션을 받지 못한 종목이 있습니다. {old_txt}. 1–2분 뒤 다시 스캔해 주세요.")
+    if by_state["occ"]:
+        st.info(
+            "🔁 야후 옵션이 막혀 **OCC(미국 옵션 청산소) 공식 미결제약정**으로 자동 전환했습니다. "
+            "중장기 바닥·천장은 실제 값 그대로이고, 단기 바닥·천장과 주의선은 변동성을 추정해 계산한 값입니다."
+        )
+    if not_live and not options_due(watch_tickers, price_map):
+        show_level = st.error if (saved_expired and by_state["saved"]) else st.warning
+        show_level(f"⚠️ 최신 옵션이 아닌 종목이 있습니다. {old_txt}. 야후와 OCC에서 쓸 만한 값을 받지 못했고, 나중에 자동으로 다시 시도합니다.")
 
     table_rows, cushion_rows = [], []
     for sym in watch_tickers:
@@ -2537,6 +2916,7 @@ elif menu == "🗺️ 관심종목":
         with st.expander("📋 PC·태블릿용 전체 비교표 보기", expanded=False):
             st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 
+    st.caption(source_status_text())
     with st.expander("📖 상태 판정 기준 (2거래일 안착 · 바닥 이탈)", expanded=False):
         st.markdown(
             """
@@ -2576,11 +2956,10 @@ elif menu == "🔍 종목검색":
         submitted = sc2.form_submit_button("🔍 검색", use_container_width=True)
         retry_btn = sc3.form_submit_button("🔄 재조회", use_container_width=True)
         if submitted and typed.strip():
-            st.session_state.active_ticker = typed.strip().upper()
-            st.session_state.force_search_ticker = True
+            st.session_state.active_ticker = norm_symbol(typed) or typed.strip().upper()
         elif retry_btn:
             if typed.strip():
-                st.session_state.active_ticker = typed.strip().upper()
+                st.session_state.active_ticker = norm_symbol(typed) or typed.strip().upper()
             st.session_state.force_search_ticker = True
 
     ticker = st.session_state.active_ticker
@@ -2588,51 +2967,54 @@ elif menu == "🔍 종목검색":
     st.session_state.force_search_ticker = False
 
     with st.spinner(f"{ticker} 주가 및 단기·중장기 옵션 가격 지도 조회 중..."):
-        meta = fetch_single_ticker_meta(ticker, price_map.get(ticker), force=force_this)
+        if ticker not in price_map:
+            load_prices([ticker], force=force_this)
+        px = price_map.get(ticker) or price_row(ticker)
+        opt = get_options(ticker, px["spot"], px.get("hv20"), "retry" if force_this else "need") if px else get_options(ticker, None, None)
 
     short_r, long_r = None, None
-    spot, prev_close, day_high, chg_pct, hv20, expirations = None, None, None, 0.0, None, []
+    spot, prev_close, day_high, chg_pct, hv20 = None, None, None, 0.0, None
+    opt_state = entry_state(opt)
+    expirations = opt["chains"]["exps"] if opt and opt.get("chains") else []
 
-    if meta and meta.get("ok"):
-        spot = meta["spot"]
-        prev_close = meta["prev"]
-        day_high = meta["day_high"]
-        chg_pct = meta["chg_pct"]
-        hv20 = meta["hv20"]
-        expirations = meta["expirations"]
-        if expirations:
-            s_exp, l_exp = pick_short_and_long_expiries(expirations)
-            short_r = analyze_horizon(ticker, spot, s_exp, wide=False, force=force_this)
-            long_r = analyze_horizon(ticker, spot, l_exp, wide=True, force=force_this) if l_exp != s_exp else short_r
-            if short_r and long_r:
-                now_t = datetime.now(KST).strftime("%m/%d %H:%M KST")
-                extra = {"scan_time": now_t, "price_live": True, "prev_close": prev_close, "day_high": day_high}
-                short_r = {**short_r, **extra}
-                long_r = {**long_r, **extra}
-                if ticker in watch_tickers or ticker in BASELINE_CHANNELS:
-                    st.session_state.last_good_options[ticker] = (spot, short_r, long_r)
+    if px:
+        spot, prev_close, day_high, chg_pct, hv20 = px["spot"], px["prev"], px["day_high"], px["chg_pct"], px["hv20"]
+        if opt_state in ("live", "occ"):
+            extra = {"scan_time": opt["when"], "price_live": True, "prev_close": prev_close, "day_high": day_high}
+            short_r, long_r = {**opt["short"], **extra}, {**opt["long"], **extra}
+            if opt_state == "occ":
+                st.info(
+                    "🔁 야후 옵션이 막혀 **OCC(미국 옵션 청산소) 공식 미결제약정**으로 자동 전환했습니다. "
+                    "중장기 바닥·천장은 실제 값 그대로이고, 단기 바닥·천장과 주의선·예상 변동폭은 변동성을 추정해 계산한 값입니다."
+                )
 
-    if (short_r is None or long_r is None) and ticker in BASELINE_CHANNELS:
-        live_p = price_map.get(ticker) or (meta if (meta and meta.get("ok")) else None)
-        spot, chg_pct, hv20, short_r, long_r = make_fallback_pair(
-            ticker, live_p, st.session_state.last_good_options.get(ticker)
-        )
+        if px.get("src") == "alpaca":
+            st.caption("🔁 주가 출처: Alpaca (야후가 시세까지 막아 자동 전환)")
+
+    last_good = last_good_of(ticker, opt, opt_state)
+    if short_r is None and (last_good or ticker in BASELINE_CHANNELS):
+        spot, chg_pct, hv20, short_r, long_r = make_fallback_pair(ticker, px, last_good)
         day_high = short_r.get("day_high", spot)
         if short_r["price_live"]:
-            st.warning(f"⚠️ 야후에서 옵션을 받지 못해 바닥·천장은 **{option_source_text(short_r)}**, 주가는 최신값으로 표시했습니다.")
+            st.warning(f"⚠️ 야후와 OCC에서 옵션을 받지 못해 바닥·천장은 **{option_source_text(short_r)}**, 주가는 최신값으로 표시했습니다.")
         else:
-            st.error("⛔ 야후에서 주가와 옵션을 모두 받지 못했습니다. 아래 숫자는 예전 값이라 판단에 쓰지 마세요.")
+            st.error("⛔ 야후에서 주가를 받지 못했습니다. 아래 숫자는 예전 값이라 판단에 쓰지 마세요.")
 
-    elif spot is not None and (short_r is None or long_r is None):
+    elif spot is not None and short_r is None:
         short_r, long_r = make_hv_fallback_pair(spot, hv20, prev_close=prev_close, day_high=day_high)
-        if meta.get("opt_err") == "rate_limit":
-            st.warning(f"⚠️ Yahoo 옵션 서버가 일시 요청 제한(429) 상태입니다. **{ticker} 최신 주가 + HV20 기반 예상 범위**를 먼저 표시했습니다. 1–2분 뒤 `🔄 재조회`를 눌러 보세요.")
+        if opt_state == "none":
+            st.info(f"ℹ️ '{ticker}'은(는) 상장된 옵션이 없는 종목입니다 (OCC 확인). **최신 주가 + HV20 기반 예상 범위**로 표시했습니다.")
         else:
-            st.info(f"ℹ️ '{ticker}'의 야후 옵션 체인이 조회되지 않아(미상장 또는 일시 지연), **최신 주가 + HV20 기반 예상 범위**로 표시했습니다.")
+            st.warning(f"⚠️ 야후와 OCC에서 '{ticker}'의 쓸 만한 옵션 데이터를 받지 못해 **최신 주가 + HV20 기반 예상 범위**를 먼저 표시했습니다. 10분쯤 뒤 `🔄 재조회`를 눌러 보세요.")
 
     if spot is None:
-        if meta and meta.get("err_reason") == "rate_limit":
-            st.error("⛔ Yahoo Finance 서버에서 일시적으로 요청을 제한(429)하고 있습니다. 1–2분 뒤 `🔄 재조회`를 눌러 주세요.")
+        if _resting("yahoo_px"):
+            spare_tip = ""
+            if not find_secret("alpaca_key"):
+                spare_tip = " (Secrets에 Alpaca 무료 키를 넣어 두면 이럴 때도 조회됩니다)"
+            elif _market_store().get("alpaca_bad"):
+                spare_tip = " Alpaca 키가 맞지 않습니다. Secrets의 alpaca_key와 alpaca_secret을 확인해 주세요."
+            st.error(f"⛔ 야후가 시세까지 막고 있어 '{ticker}' 주가를 받지 못했습니다. {kst_text(_resting('yahoo_px'), '%H:%M')} 이후 `🔄 재조회`를 눌러 주세요.{spare_tip}")
         else:
             st.error(f"'{ticker}' 주가 데이터를 불러오지 못했습니다. 미국 상장 티커(예: TSLA, NVDA, SPY)인지 확인하거나 잠시 후 `🔄 재조회`를 눌러 주세요.")
     else:
@@ -2644,7 +3026,7 @@ elif menu == "🔍 종목검색":
         cg_col = "#94a3b8" if chg_pct is None else ("#4ade80" if chg_pct >= 0 else "#f87171")
         cg_txt = fmt_chg(chg_pct) if price_ok else short_r.get("price_note", "")
         src_badge = (
-            f'<span class="meta-badge-warn">⚠️ {html.escape(long_r["source"])}</span>'
+            f'<span class="meta-badge-warn">{"🔁" if long_r.get("opt_state") == "occ" else "⚠️"} {html.escape(long_r["source"])}</span>'
             if long_r.get("opt_state", "live") != "live"
             else f'<span class="meta-badge-ok">✅ {html.escape(long_r["source"])}</span>'
         )
@@ -2670,7 +3052,7 @@ elif menu == "🔍 종목검색":
             f'<div style="font-size:13.5px; font-weight:700;">{st_badge}</div>'
             f'</div>'
             f'<div style="font-size:12px; color:#cbd5e1; margin-bottom:6px;">'
-            f'{vol_temp_label(long_r["atm_iv"], hv20)}{pc_line} &nbsp;|&nbsp; {html.escape(cush_txt)}'
+            f'{vol_temp_label(long_r["atm_iv"], hv20, bool(long_r.get("iv_est")))}{pc_line} &nbsp;|&nbsp; {html.escape(cush_txt)}'
             f'</div>{src_badge}{liq_badge}{hit_badge}</div>',
             unsafe_allow_html=True,
         )
@@ -2700,8 +3082,8 @@ elif menu == "🔍 종목검색":
             st.markdown(
                 f"- **🔴 상단 천장:** `${short_r['ceil']:,.1f}` ({s_cw_gap:+.1f}%)"
                 + (f" → 돌파 시 `${short_r['ceil2']:,.1f}`" if short_r["ceil2"] else "")
-                + f"\n- **📊 예상 변동폭:** `${short_r['em_low']:,.1f} – ${short_r['em_high']:,.1f}` (±{short_r['em_pct']:.1f}%)"
-                + (f"\n- **⚠️ 하락 주의선:** `${short_r['alert_line']:,.1f}` ({s_cush})" if short_r["alert_line"] else "\n- **⚠️ 하락 주의선:** 미산출")
+                + f"\n- **📊 예상 변동폭{'(추정)' if short_r.get('iv_est') else ''}:** `${short_r['em_low']:,.1f} – ${short_r['em_high']:,.1f}` (±{short_r['em_pct']:.1f}%)"
+                + (f"\n- **⚠️ 하락 주의선{'(추정)' if short_r.get('iv_est') else ''}:** `${short_r['alert_line']:,.1f}` ({s_cush})" if short_r["alert_line"] else "\n- **⚠️ 하락 주의선:** 미산출")
                 + f"\n- **🟢 하단 바닥:** `${short_r['floor']:,.1f}` ({s_pw_gap:+.1f}%)"
                 + (f" → 2차 `${short_r['floor2']:,.1f}`" if short_r["floor2"] else "")
                 + (f"\n- **단기 풋/콜 비율:** {pc_ratio_label(short_r['oi_pc'])}" if short_r.get("opt_state") != "hv_fallback" else "")
@@ -2714,7 +3096,7 @@ elif menu == "🔍 종목검색":
             st.markdown(
                 f"- **🔴 큰 천장:** `${long_r['ceil']:,.1f}` ({l_cw_gap:+.1f}%)"
                 + (f" → 2차 `${long_r['ceil2']:,.1f}`" if long_r["ceil2"] else "")
-                + f"\n- **📊 예상 변동폭:** `${long_r['em_low']:,.1f} – ${long_r['em_high']:,.1f}` (±{long_r['em_pct']:.1f}%)"
+                + f"\n- **📊 예상 변동폭{'(추정)' if long_r.get('iv_est') else ''}:** `${long_r['em_low']:,.1f} – ${long_r['em_high']:,.1f}` (±{long_r['em_pct']:.1f}%)"
                 + (f"\n- **🟣 세력 중심가:** `${long_r['center']:,.1f}` ({(long_r['center']-spot)/spot*100:+.1f}%)" if long_r.get("center") else "")
                 + f"\n- **🟢 큰 바닥:** `${long_r['floor']:,.1f}` ({l_pw_gap:+.1f}%)"
                 + (f" → 최후 `${long_r['floor2']:,.1f}`" if long_r["floor2"] else "")
@@ -2763,9 +3145,12 @@ elif menu == "🔍 종목검색":
                 - **📊 예상 변동폭:** 옵션 가격에서 역산한 정상 변동 범위(1σ, 약 68% 확률)입니다. 바닥–천장과는 별도 개념입니다.
                 - **⚠️ 하락 주의선:** 이 가격 아래로 깨지면 변동성이 평소보다 거칠어질 수 있는 경보선입니다.
                 - **🟣 세력 중심가:** 만기일이 가까워질수록 주가가 끌려가기 쉬운 평균 가격대입니다.
-                - **※ 유의사항:** Yahoo Finance 지연 데이터 기반 참고값이며, 미결제 풋/콜 비율은 매수·매도 주체를 구분하지 않습니다.
+                - **※ 유의사항:** Yahoo Finance 지연 데이터(막히면 OCC 공식 미결제약정) 기반 참고값이며, 미결제 풋/콜 비율은 매수·매도 주체를 구분하지 않습니다.
                 """
             )
+
+
+    st.caption(source_status_text())
 
 
 # ==================== MENU 4: 주요 일정 (구글 시트 연동 지원) ====================
@@ -2842,3 +3227,23 @@ elif menu == "📅 주요일정":
     else:
         st.info("선택한 조건에 맞는 일정이 없습니다.")
 
+
+# ==================== 옵션 업데이트: 화면을 먼저 보여 준 뒤에 받고, 끝나면 화면을 다시 그린다 ====================
+if menu != "📅 주요일정":
+    if st.session_state.do_scan:
+        st.session_state.do_scan = False
+        asked = _market_store()["count"]
+        before = asked["yahoo"] + asked["occ"]
+        targets = [s for s in dict.fromkeys(["QQQ"] + watch_tickers) if isinstance(price_map.get(s), dict)]
+        update_options(targets, price_map, "retry", update_slot, "관심종목 옵션을 다시 받는 중입니다")
+        if asked["yahoo"] + asked["occ"] > before:
+            st.session_state.scan_note = "✅ 옵션을 새로 받았습니다."
+        elif us_market_open():
+            st.session_state.scan_note = "ℹ️ 받은 지 30분이 안 됐거나 막혀서 쉬는 중이라 다시 묻지 않았습니다."
+        else:
+            st.session_state.scan_note = "ℹ️ 미국장이 닫혀 있어 다시 받아도 같은 값이라 묻지 않았습니다."
+        st.rerun()
+    due = options_due(watch_tickers, price_map)
+    if due:
+        update_options(due, price_map, "need", update_slot, "업데이트 시각이 지나 관심종목 옵션을 자동으로 새로 받는 중입니다")
+        st.rerun()
