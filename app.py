@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v8.0"
+APP_VERSION = "v8.1"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -2780,6 +2780,15 @@ def combine_view(spx: dict, q_alarm: tuple, credits: list[dict], news: dict) -> 
 
 
 # ==================== 그날 장 자동 분석 요약 엔진 ====================
+def qqq_alarm(spot: float, short_r: dict, alert_line: float | None) -> tuple:
+    """QQQ가 단기 바닥이나 하락 주의선을 깼을 때 (제목말, 이유, 풀리는 조건). 괜찮으면 빈 값."""
+    if spot < short_r["floor"]:
+        return "QQQ 단기 바닥은 깨짐", f"QQQ가 단기 바닥(${short_r['floor']:,.0f}) 아래라", "QQQ 단기 바닥 회복"
+    if alert_line is not None and spot < alert_line:
+        return "QQQ는 주의선 아래", f"QQQ가 하락 주의선(${alert_line:,.1f}) 아래라", "QQQ 주의선 회복"
+    return ()
+
+
 def generate_daily_analysis(
     indices: list[dict],
     macros: list[dict],
@@ -2861,13 +2870,11 @@ def generate_daily_analysis(
         divergences.append(f"QQQ 주가는 올랐지만 중장기 옵션 풋 비중(P/C {q_l['oi_pc']:.2f})은 여전히 높은 상태")
 
     n_sec = len(sectors)
-    q_risk, q_alarm = "", ()
+    q_risk, q_alarm = "", qqq_alarm(q_spot, q_s, q_al)
     if q_floor_broken:
         q_risk = f"QQQ는 단기 바닥(${q_s['floor']:,.0f})을 이탈한 상태라 바닥 회복 여부가 우선입니다."
-        q_alarm = ("QQQ 단기 바닥은 깨짐", f"QQQ가 단기 바닥(${q_s['floor']:,.0f}) 아래라", "QQQ 단기 바닥 회복")
     elif q_below_alert:
         q_risk = f"QQQ는 하락 주의선({q_al_str})을 밑돌고 있어 변동성이 커질 수 있습니다."
-        q_alarm = ("QQQ는 주의선 아래", f"QQQ가 하락 주의선({q_al_str}) 아래라", "QQQ 주의선 회복")
 
     # ---- 뉴스 한 줄 · 시장 한 줄 · 신용까지 묶은 결론 ----
     news = digest_news(day_news["items"], spx_chg, sox_chg if sox else None, day_news["start"]) if day_news else {}
@@ -3210,9 +3217,9 @@ def show_fred_status(info: dict):
     st.caption(f"출처: ICE Data Indices, LLC (FRED 경유) · {FRED_NOTICE}")
 
 
-def render_code_wrapped(text: str):
+def render_code_wrapped(text: str, height: int | None = None):
     try:
-        st.code(text, language="text", wrap_lines=True)
+        st.code(text, language="text", wrap_lines=True, **({"height": height} if height else {}))
     except TypeError:
         st.code(text, language="text")
 
@@ -4112,7 +4119,7 @@ def invest_payback(symbol: str, data: dict | None) -> float | None:
     return (sum(oi[:4]) - sum(oi[4:])) / spent * 100.0 if spent > 0 else None
 
 
-def spender_card_html(symbol: str, data: dict) -> str:
+def spender_facts(symbol: str, data: dict) -> tuple[list[dict], float | None]:
     """투자를 크게 하는 회사: 번 돈으로 감당되는지, 얼마나 빌렸는지, 투자가 이익이 되는지"""
     now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
     checks = []
@@ -4128,9 +4135,14 @@ def spender_card_html(symbol: str, data: dict) -> str:
     if pay is not None:
         peers = [(EARN_BASE[s]["name"], invest_payback(s, get_earnings(s, ask=False)[0])) for s in AI_BIG4 if s != symbol]
         checks.append({"icon": "🌱", "title": "투자 100달러당 늘어난 이익", "value": f"{pay:.0f}달러", "light": "", "sub": " · ".join(f"{n} {p:.0f}" for n, p in peers if p is not None)})
+    return checks + credit_cells()[:1 if symbol in AI_BIG4 or symbol == "GOOG" else 2] if checks else [], pay
+
+
+def spender_card_html(symbol: str, data: dict) -> str:
+    now = data["rows"][0]
+    checks, pay = spender_facts(symbol, data)
     if not checks:
         return ""
-    checks += credit_cells()[:1 if symbol in AI_BIG4 or symbol == "GOOG" else 2]
     texts = []
     if symbol in AI_LEASES and datetime.now(US_TZ).date().isoformat() < AI_LEASE_UNTIL:
         texts.append(f"📝 빌린 돈에 안 잡히는 약속: 계약만 하고 아직 시작하지 않은 리스가 **{usd_kr(AI_LEASES[symbol])}**입니다 (2026년 9월 말).")
@@ -4250,6 +4262,128 @@ def fetch_estimates(symbol: str, wait: float = 43200) -> dict | None:
     now = time.time()
     book[symbol] = {"ts": now, "tried": now, "data": data, "why": why} if data else {"ts": (hit or {}).get("ts", 0.0), "tried": now, "data": (hit or {}).get("data"), "why": why}
     return book[symbol]
+
+
+# ==================== AI에게 물어볼 글 (앱 숫자가 채워진 질문) ====================
+ASK_TERMS = ("1–2주 (단기)", "몇 달 (중기)", "1년 이상 (장기)")
+ASK_HOLDS = ("아직 안 샀음", "이미 갖고 있음")
+LEVERAGED = {"TQQQ", "SQQQ", "QLD", "QID", "SSO", "SDS", "UPRO", "SPXL", "SPXS", "SPXU", "UDOW", "SDOW", "TNA", "TZA", "SOXL", "SOXS", "TECL", "TECS", "FNGU", "FNGD",
+             "BULZ", "LABU", "LABD", "NVDL", "NVDX", "NVDU", "NVDD", "TSLL", "TSLQ", "TSLZ", "AMZU", "GGLL", "METU", "PTIR", "PLTU", "CONL", "MSTU", "MSTX", "YINN", "UVXY"}
+
+
+# 과거 시험 결과 (개별주 12개: 잘된 5개와 부진한 7개, 2010–2026년, 1년 뒤). AI가 계획을 말할 때 근거로 쓰게 한다. 검토가는 주가 변동성으로 대신 계산했고 수수료·세금은 뺐다.
+ASK_RECORD = ("개별주 12개를 2010–2026년에 1년씩 시험 (평균 / 결과가 나쁜 10%의 경계): 한 번에 사서 보유 +26% / -29% · 검토가에서 3번 나눠 사기 +21% / -25% · "
+              "나눠 사되 200일선 아래면 추가 매수 쉬기 +19% / -18% · 검토가마다 나눠 사고팔기 +8% / -13%")
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("**", "")).strip()
+
+
+def ask_price_lines(symbol: str, spot: float, chg: float | None, px: dict | None, short_r: dict, long_r: dict) -> list[str]:
+    """화면에 보이는 주가·옵션 숫자를 글로."""
+    al = short_r["alert_line"] or long_r["alert_line"]
+    s50 = (px or {}).get("sma50")
+    out = [f"기준: 주가는 {(px or {}).get('last_date', '')} 정규장(시간외 미반영), 옵션은 {option_source_text(long_r)}",
+           f"주가 ${spot:,.2f} ({fmt_chg(chg)}) · " + ("200일선 대비 " if ma200_gap(px) is not None else "") + ma200_text(px) + (f" · 50일선 대비 {(spot / s50 - 1) * 100:+.1f}%" if s50 else ""),
+           f"앱 판정: {status_of(spot, short_r, al)} · {format_alert_cushion(spot, al)[0]}" + (f" (하락 주의선 ${al:,.1f})" if al else "")]
+    rough = " (옵션을 못 받아 주가 변동성으로 어림한 값)" if long_r.get("opt_state") == "hv_fallback" else ""
+    for name, r in (("단기", short_r), ("중장기", long_r)):
+        out.append(f"{name}({r['expiry']}){rough}: 바닥 ${r['floor']:,.1f} · 천장 ${r['ceil']:,.1f} · 옵션이 예상하는 범위 ${r['em_low']:,.1f}–${r['em_high']:,.1f} (±{r['em_pct']:.1f}%)")
+    if not rough:
+        hv = (px or {}).get("hv20")
+        out.append(f"풋/콜 비율(미결제약정) 단기 {short_r['oi_pc']:.2f} · 중장기 {long_r['oi_pc']:.2f} · 옵션 변동성 {long_r['atm_iv']:.0f}%{'(추정)' if long_r.get('iv_est') else ''}" + (f" · 최근 20일 실제 변동성 {hv:.0f}%" if hv else "")
+                   + (" · 옵션 거래가 얇아 믿음이 낮음" if short_r.get("low_liquidity") else ""))
+    for side, word in (("buy", "매수"), ("sell", "매도")):
+        got = [(n, review_view(symbol, r, spot, side, k)) for n, r, k in (("단기", short_r, "s"), ("중장기", long_r, "l"))]
+        got = [f"{n} {v['price']} ({v['gap']}, {v['odds']})" for n, v in got if v]
+        if got:
+            out.append(f"{word} 검토가: {' · '.join(got)}")
+    return out
+
+
+def ask_earning_lines(symbol: str, events: list[dict]) -> list[str]:
+    """실적 탭의 숫자를 글로. 저장값이 없는 종목은 SEC에 묻는다 (이메일을 넣어 둔 경우, 하루 1번)."""
+    if symbol in EARN_ETFS or symbol in LEVERAGED:
+        return []
+    data = get_earnings(symbol, ask=bool(sec_mail()))[0]
+    if not data:
+        return ["실적: 앱에 자료가 없음. 최근 분기 실적과 다음 실적 예상치를 웹에서 찾아 줘"]
+    a = analyze_earnings(data, symbol)
+    out = [f"실적 {quarter_kr(a['now'])}: " + " / ".join(f"{c['title']} {c['value']}, {c['sub']}" for c in a["checks"]) + f" → 앱 판정 {a['verdict']}"]
+    if earnings_age(data) > EARN_STALE_DAYS:
+        out.append(f"이 숫자는 {earnings_age(data)}일 전에 끝난 분기야. 더 새 실적이 나왔는지 웹에서 먼저 확인해 줘")
+    out += [_plain(t) for t in a["warn"][:3] + a["notes"][:2]]
+    rep = next_report(symbol, data, events, ask=False)
+    if rep:
+        line = report_line(rep).replace("📅 ", "")
+        guide, beats = rep["guide"], rep["beats"]
+        if guide and guide["rev"]:
+            line += f" · 회사 가이던스 매출 {usd_range(*guide['rev'])}"
+        if len(beats) >= 2:
+            line += f" · 최근 {len(beats)}번 실제 매출은 가이던스 중간값보다 " + (f"{min(beats):.1f}–{max(beats):.1f}% 높았음" if min(beats) > 0 else f"{min(beats):+.1f}%에서 {max(beats):+.1f}% 사이")
+        out.append(line)
+        out += [_plain(t) for t in (guide or {}).get("more", [])]
+    if symbol in AI_SUPPLIERS:
+        chain = ai_money_chain()
+        out += [_plain("고객: " + AI_SUPPLIERS[symbol])] if AI_SUPPLIERS[symbol] else []
+        out += [f"빅테크 4곳의 투자({chain['state']}): " + " / ".join(f"{c['title']} {c['value']}, {c['sub']}" for c in chain["checks"])] if chain else []
+    elif symbol in AI_SPENDERS:
+        checks, _ = spender_facts(symbol, data)
+        out += ["AI 투자 부담: " + " / ".join(f"{c['title']} {c['value']}, {c['sub']}" for c in checks)] if checks else []
+        out += [f"아직 시작하지 않은 리스 약속 {usd_kr(AI_LEASES[symbol])} (2026년 9월 말, 빌린 돈에는 안 잡힘)"] if symbol in AI_LEASES and datetime.now(US_TZ).date().isoformat() < AI_LEASE_UNTIL else []
+    return out
+
+
+def ask_market_lines(price_map: dict, macros: list[dict], credits: list[dict], q_alarm: tuple) -> list[str]:
+    """브리핑 탭 맨 위 종합 분석과 거시 숫자를 글로 (뉴스는 AI가 찾게 둔다)."""
+    spx = next((x for x in parse_specs_from_batch(price_map, INDEX_SPECS[:1]) if x.get("ok")), None)
+    out = []
+    if spx:
+        v = combine_view(spx, q_alarm, credits, {})
+        out += [f"앱 종합 분석(S&P 500 기준): {v['head']}. {v['body'].replace('주가', '지수')}", f"신용: {v['credit']}"]
+    got = [f"{m['label']} {m['val_str']} ({m['status']})" for m in macros if m.get("ok")]
+    return out + (["거시: " + " · ".join(got)] if got else [])
+
+
+def ask_event_lines(symbol: str, rows: list[dict]) -> list[str]:
+    """30일 안 일정: 이 종목 일정은 모두, 시장 전체 일정은 중요도가 가장 높은 것만."""
+    tags = lambda r: [t.strip() for t in str(r["tickers"]).split(",")]
+    near = [r for r in rows if 0 <= r["diff"] <= 30 and (symbol in tags(r) or (r["imp"].startswith("🔴") and (r["cat"] == "금리·물가" or "전 종목" in tags(r))))]
+    return [f"{int(r['date'][5:7])}/{int(r['date'][8:10])} " + re.sub(r"^\[[^\]]*\]\s*", "", r["title"]) for r in near[:10]]
+
+
+def build_ai_question(symbol: str, name: str, px: dict | None, term: str, hold: str, facts: list[tuple[str, list[str]]]) -> str:
+    """질문은 겹치지 않게 8개, 규칙은 AI가 숫자를 지어내지 못하게 하는 데 쓴다."""
+    fund, gap, days = symbol in EARN_ETFS or symbol in LEVERAGED, ma200_gap(px), (px or {}).get("bars", 0)
+    rules = [
+        "숫자는 [자료]에 있는 것을 그대로 쓰고, 없는 숫자는 웹에서 찾아 출처와 날짜를 붙여 줘. 못 찾으면 \"확인 불가\"라고 써 줘. 기관 보유나 공매도처럼 늦게 나오는 자료는 기준 날짜를 꼭 써 줘.",
+        "[자료]의 기준 시각 뒤에 나온 큰 뉴스나 주가 변화가 있으면 맨 먼저 알려 줘.",
+        "바닥·천장·주의선·검토가·신호등은 앱이 어림한 참고값이지 사실이 아니야. 틀렸다고 보면 이유를 대고 반박해 줘.",
+        "확률(%)은 과거 빈도처럼 근거가 있을 때만 쓰고, 없으면 높음·보통·낮음으로 써 줘.",
+        "\"지금은 사지 않는다\"도 답이야. 억지로 매수 구간을 만들지 마.",
+    ]
+    if gap is not None and gap < 0 and not fund:
+        rules.append("200일선 아래인 개별주라 추가 매수는 쉬는 쪽을 기본으로 두고, 사자면 그 이유를 대 줘.")
+    if gap is None and 0 < days < 200:
+        rules.append(f"상장한 지 {days}거래일이라 200일선이나 5년 평균이 없어. 없는 항목은 건너뛰어 줘.")
+    if symbol in LEVERAGED:
+        rules.append("레버리지 상품이라 오래 들수록 깎이는 효과와 보유 기간의 한계를 따로 적어 줘.")
+    rules.append("휴대폰으로 읽을 거라 쉬운 말로 2,000자 안팎, 표는 3칸까지만 써 줘.")
+    asks = [
+        "한 줄 결론과, 그 결론이 틀렸다고 볼 조건",
+        "지금 가격을 실제로 움직이는 이유 1–2개",
+        "구성: 많이 담긴 종목과 쏠림, 그 종목들이 요즘 어떤지" if fund else "사업: 매출·이익률·남는 현금이 좋아지는지, 가장 약한 고리는 무엇인지",
+        "가격: 담긴 종목들의 선행 PER이 과거 평균보다 비싼지" if fund else "가격: 선행 PER을 과거 평균과 경쟁사 2곳에 견주고, 다음 실적에서 넘어야 할 숫자",
+        "오를 이유 3개와 내릴 이유 3개를 같은 무게로, 그리고 방향을 가를 변수 3개",
+        "계획: 계속 들고 갈지, 일부만 판다면 어느 가격인지, 더 사지 말아야 할 조건은 무엇인지" if hold == ASK_HOLDS[1] else "계획: 산다면 나눠 살 가격(최대 3곳)과 멈출 조건, 기다린다면 무엇을 보고 들어갈지",
+        "[자료]의 숫자와 요즘 뉴스가 서로 어긋나는 곳",
+        "끝으로 네 결론을 스스로 반박해 줘",
+    ]
+    lines = [f"미국 {'ETF' if fund else '주식'} {symbol}{f'({name})' if name else ''} {'상품' if fund else '종목'}을 검토해 줘. [자료]는 내 웹앱이 계산한 값이야.", "", "[지킬 것]", *[f"{n}. {t}" for n, t in enumerate(rules, 1)], "", "[물어볼 것]", *[f"{n}. {t}" for n, t in enumerate(asks, 1)], "", "[자료]"]
+    for title, rows in facts:
+        lines += [f"■ {title}", *[f"- {t}" for t in rows]] if rows else []
+    return "\n".join(lines + ["", f"[내 조건] 투자 기간 {term} · {hold}"])
 
 
 # ==================== 메인 앱 시작 ====================
@@ -4916,6 +5050,26 @@ elif menu == "🔍 종목검색":
                 )
         elif long_r.get("opt_state") in ("saved", "hv_fallback"):
             st.caption("🛒💰 옵션이 없는 종목이라 매수·매도 검토가를 계산할 수 없습니다." if opt_state == "none" else "🛒💰 매수·매도 검토가는 옵션 값을 받은 뒤에 표시됩니다.")
+
+        if price_ok and st.toggle("🤖 AI에게 물어볼 글 만들기", key=f"ask_ai_{ticker}"):
+            st.caption("이 화면·실적·시장 숫자를 넣은 질문입니다. 복사해서 클로드·제미나이·뮤즈에 붙여 넣으세요. 웹 검색이 되는 AI에서 가장 잘 됩니다.")
+            ask_c1, ask_c2 = st.columns(2)
+            ask_keep = st.session_state.setdefault("ask_keep", {})  # 종목을 바꿔도 고른 값을 기억한다 (이 접속 동안만)
+            ask_term = ask_c1.selectbox("투자 기간", ASK_TERMS, index=ASK_TERMS.index(ask_keep.get("term", ASK_TERMS[1])), key=f"ask_term_{ticker}")
+            ask_hold = ask_c2.selectbox("지금 이 종목", ASK_HOLDS, index=ASK_HOLDS.index(ask_keep.get(ticker, ASK_HOLDS[0])), key=f"ask_hold_{ticker}")
+            ask_keep.update({"term": ask_term, ticker: ask_hold})
+            with st.spinner("실적과 시장 숫자를 모으는 중..."):
+                ask_fund = ticker in EARN_ETFS or ticker in LEVERAGED
+                ask_name = "" if ask_fund else (get_earnings(ticker, ask=False)[0] or {}).get("name", "")
+                ask_text = build_ai_question(ticker, ask_name, px, ask_term, ask_hold, [
+                    ("주가와 옵션", ask_price_lines(ticker, spot, chg_pct, px, short_r, long_r)),
+                    ("실적", ask_earning_lines(ticker, cal_dated)),
+                    ("시장", ask_market_lines(price_map, macro_data, credit_data, qqq_alarm(q_spot, q_s, q_al) if q_live else ())),
+                    ("30일 안 일정", ask_event_lines(ticker, cal_rows)),
+                    ("이 앱으로 해 본 과거 시험", [] if ask_fund else [ASK_RECORD]),
+                ])
+            render_code_wrapped(ask_text, 260)
+            st.caption("오른쪽 위 복사 버튼을 누르면 전체가 복사됩니다. 평균 매수가나 비중까지 묻고 싶으면 AI 채팅창에 이어서 적으세요. 이 앱에는 적지도 저장하지도 않습니다.")
 
         if plan:
             t1_txt = f"1차 ${plan['t1']} ({plan.get('q1', 0)}주)" if plan.get("t1") else "1차 없음"
