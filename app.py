@@ -22,7 +22,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v7.1"
+APP_VERSION = "v7.2"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -107,7 +107,7 @@ EVENT_CALENDAR = [
     {"date": "2027-01-14", "cat": "금리·물가", "imp": "🟠 상", "title": "[핵심 주] 연준 단기채 매입(RMP) 1차 종료 / 한은 금통위", "tickers": "QQQ, 원/달러", "check": "연준 유동성 공급 연장 여부 및 한국 기준금리 결정", "source": "뉴욕연은 / 한국은행", "url": "https://www.newyorkfed.org/markets/opolicy/operating_policy_25"},
     {"date": "2027-01-15", "cat": "세금·만기", "imp": "🔴 최상", "title": "1월 정기 옵션 만기일 (월물 풋 집중)", "tickers": "QQQ, NVDA, GOOGL, ANT", "check": "1월 중순 대규모 월물 옵션 만기 — 만기 전후 흔들림 주의", "source": "Cboe", "url": "https://www.cboe.com/"},
     {"date": "2027-01-19", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)", "tickers": "ANT", "check": "네 번째 해제. 1월 하순 추가 매물 소화 및 바닥 다지기 여부 확인", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
-    {"date": "2027-01-19", "cat": "락업·실적", "imp": "🟠 상", "title": "스페이스X(SPCX) 4분기 실적 (예상일, 미확정)", "tickers": "SPCX", "check": "SPCX 설비투자 부담 및 의회 스타링크 조사 이슈 확인", "source": "Earnings Whispers 예상", "url": "https://earningswhispers.com/stocks/SPCX"},
+    {"date": "2027-01-19", "cat": "락업·실적", "imp": "🟠 상", "title": "스페이스X(SPCX) 4분기 실적 (1/19–2/9 사이 예상, 미확정)", "tickers": "SPCX", "check": "SPCX 설비투자 부담 및 의회 스타링크 조사 이슈 확인", "source": "Earnings Whispers 예상", "url": "https://earningswhispers.com/stocks/SPCX"},
     {"date": "2027-01-25", "cat": "정책·이슈", "imp": "🟠 상", "title": "USTR 301조 관세 공청회 시작 (한국 포함 14개국)", "tickers": "QQQ, 전 종목", "check": "공급 과잉 관세안 공청회 — 한국 관세율 변화 여부 확인", "source": "미 연방관보", "url": "https://regulations.justia.com/regulations/fedreg/2026/12/03/2026-24555.html"},
     {"date": "2027-01-27", "cat": "금리·물가", "imp": "🔴 최상", "title": "미국 1월 FOMC 기준금리 결정 (한국 1/28 04:00)", "tickers": "QQQ, 전 종목", "check": "추가 인상(선물 80%대 반영) vs 동결 · 3월 추가 인상 시사 여부", "source": "연준(Fed)", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"},
     {"date": "2027-01-27", "cat": "락업·실적", "imp": "🔴 최상", "title": "메타(META) 4분기 실적 (예상일, 미확정)", "tickers": "META", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. FOMC 당일이라 변동성 주의", "source": "메타 IR (확정일 확인용)", "url": "https://investor.atmeta.com/"},
@@ -116,7 +116,7 @@ EVENT_CALENDAR = [
     {"date": "2027-02-02", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)", "tickers": "ANT", "check": "다섯 번째 해제. 날짜 확정 물량은 여기까지이며, 실적 후 더 큰 물량 대기 (맨 아래 '날짜 미정' 참고)", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-02-03", "cat": "락업·실적", "imp": "🔴 최상", "title": "구글(GOOGL) 4분기 실적 (예상일, 미확정)", "tickers": "GOOGL", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인", "source": "알파벳 IR (확정일 확인용)", "url": "https://abc.xyz/investor/"},
     {"date": "2027-02-04", "cat": "락업·실적", "imp": "🔴 최상", "title": "아마존(AMZN) 4분기 실적 (예상일, 미확정)", "tickers": "AMZN", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인", "source": "아마존 IR (확정일 확인용)", "url": "https://ir.aboutamazon.com/"},
-    {"date": "2027-02-11", "cat": "락업·실적", "imp": "🟠 상", "title": "아리스타(ANET) 4분기 실적 (예상일, 미확정)", "tickers": "ANET", "check": "빅테크 AI 투자(CapEx)가 네트워크 장비 주문으로 이어지는지 확인", "source": "아리스타 IR (확정일 확인용)", "url": "https://investors.arista.com/"},
+    {"date": "2027-02-11", "cat": "락업·실적", "imp": "🟠 상", "title": "아리스타(ANET) 4분기 실적 (2/9–2/11 사이 예상, 미확정)", "tickers": "ANET", "check": "빅테크 AI 투자(CapEx)가 네트워크 장비 주문으로 이어지는지 확인", "source": "아리스타 IR (확정일 확인용)", "url": "https://investors.arista.com/"},
     {"date": "2027-02-17", "cat": "정책·이슈", "imp": "🟠 상", "title": "해외 데이터센터 대중국 라이선스 마감", "tickers": "NVDA, ANET", "check": "해외 AI 칩 우회 규제 강도 확인", "source": "King & Spalding 해설", "url": "https://www.kslaw.com/insights/articles/bis-issues-interim-final-rule-addressing-remote-access-to-american-super-intelligence-technology"},
     {"date": "2027-02-23", "cat": "락업·실적", "imp": "🔴 최상", "title": "엔비디아(NVDA) 4분기 실적 (2/23–3/3 사이 예상, 미확정)", "tickers": "NVDA", "check": "2027년 AI 투자(CapEx) 수요와 NVDA DSO(64일) 개선 확인", "source": "엔비디아 IR (확정일 확인용)", "url": "https://investor.nvidia.com/"},
     {"date": "2027-03-19", "cat": "세금·만기", "imp": "🟠 상", "title": "1분기 대형 옵션 만기 (네 마녀의 날)", "tickers": "QQQ, ANT", "check": "QQQ $670 대형 하락 보험 만기 — 1분기 변동성 마무리 구간", "source": "Cboe", "url": "https://www.cboe.com/"},
@@ -842,7 +842,7 @@ def _market_store() -> dict:
     return {
         "px_lock": threading.RLock(), "opt_lock": threading.RLock(),
         "px": {}, "opt": {}, "exp": {}, "chain": {}, "occ": {}, "iv": {}, "fail": {}, "rest": {},
-        "earn_lock": threading.RLock(), "earn": {}, "cik": {}, "est": {},
+        "earn_lock": threading.RLock(), "earn": {}, "cik": {}, "est": {}, "ig": {},
         "count": {"yahoo": 0, "occ": 0, "sec": 0},
     }
 
@@ -2662,11 +2662,13 @@ EARN_TAGS = {
     "cfo": ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
     "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"),
     "ar": ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent"),
+    "debt": ("LongTermDebtNoncurrent", "LongTermDebt"),
 }
 # 저장값(백만 달러, EPS만 달러). 영업이익은 SEC 원본(ANT는 상장 서류)이고 나머지는 StockAnalysis가 옮긴 공시값이다.
-# NVDA·SPCX의 매출과 GOOGL·AMZN·META·SPCX의 설비투자는 SEC 원본과 대조했다.
+# NVDA·SPCX의 매출, GOOGL·AMZN·META·SPCX의 설비투자, 빅테크 4곳의 장기 차입금은 SEC 원본과 대조했다.
+# MU·MSFT는 관심종목이 아니어도 바로 볼 수 있게 저장해 둔다 (AI 투자 흐름을 볼 때 필요).
 EARN_BASE_DATE = "2026-12-25"
-EARN_COLS = ("end", "label", "rev", "gp", "oi", "ni", "eps", "cfo", "fcf", "ar")
+EARN_COLS = ("end", "label", "rev", "gp", "oi", "ni", "eps", "cfo", "fcf", "ar", "debt")  # debt = 장기 차입금(투자를 크게 하는 회사만)
 EARN_BASE = {
     "NVDA": {"name": "엔비디아", "rows": [
         ("2026-10-25", "2027 Q3", 115844, 86676, 77520, 65287, 2.70, 48254, 43832, 81033),
@@ -2679,37 +2681,37 @@ EARN_BASE = {
         ("2025-01-26", "2025 Q4", 39331, 28723, 24034, 22091, 0.90, 16629, 15552, 23065),
         ("2024-10-27", "2025 Q3", 35082, 26156, 21869, 19309, 0.78, 17627, 16814, 17693)]},
     "GOOGL": {"name": "구글", "rows": [
-        ("2026-09-30", "2026 Q3", 127577, 76158, 40576, 26468, 2.14, 42290, -9065, None),
-        ("2026-06-30", "2026 Q2", 119796, 73853, 40770, 112193, 9.11, 39069, -5855, None),
-        ("2026-03-31", "2026 Q1", 109896, 68625, 39696, 62578, 5.11, 45790, 10116, None),
-        ("2025-12-31", "2025 Q4", 113829, 68062, 35934, 34455, 2.81, 52402, 24551, None),
-        ("2025-09-30", "2025 Q3", 102346, 60977, 31228, 34979, 2.87, 48414, 24461, None),
-        ("2025-06-30", "2025 Q2", 96428, 57389, 31271, 28196, 2.31, 27747, 5301, None),
-        ("2025-03-31", "2025 Q1", 90234, 53873, 30606, 34540, 2.81, 36150, 18953, None),
-        ("2024-12-31", "2024 Q4", 96469, 55856, 30972, 26536, 2.14, 39113, 24837, None),
+        ("2026-09-30", "2026 Q3", 127577, 76158, 40576, 26468, 2.14, 42290, -9065, None, 125102),
+        ("2026-06-30", "2026 Q2", 119796, 73853, 40770, 112193, 9.11, 39069, -5855, None, 98165),
+        ("2026-03-31", "2026 Q1", 109896, 68625, 39696, 62578, 5.11, 45790, 10116, None, 77501),
+        ("2025-12-31", "2025 Q4", 113829, 68062, 35934, 34455, 2.81, 52402, 24551, None, 46547),
+        ("2025-09-30", "2025 Q3", 102346, 60977, 31228, 34979, 2.87, 48414, 24461, None, 21607),
+        ("2025-06-30", "2025 Q2", 96428, 57389, 31271, 28196, 2.31, 27747, 5301, None, 23607),
+        ("2025-03-31", "2025 Q1", 90234, 53873, 30606, 34540, 2.81, 36150, 18953, None, 10886),
+        ("2024-12-31", "2024 Q4", 96469, 55856, 30972, 26536, 2.14, 39113, 24837, None, 10883),
         ("2024-09-30", "2024 Q3", 88268, 51794, 28521, 26301, 2.12, 30698, 17637, None)]},
     "AMZN": {"name": "아마존",
              "note": "프라임데이가 작년엔 3분기, 올해는 대부분 2분기에 열려 매출 증가율이 약 4%p 낮게 나왔습니다 (회사 발표).",
              "note_end": "2026-09-30", "rows": [
-        ("2026-09-30", "2026 Q3", 201944, 107371, 28076, 20685, 1.89, 42422, -34837, None),
-        ("2026-06-30", "2026 Q2", 200606, 104828, 27461, 62647, 5.75, 45387, -8821, None),
-        ("2026-03-31", "2026 Q1", 181519, 94056, 23852, 30255, 2.78, 26032, -18171, None),
-        ("2025-12-31", "2025 Q4", 213386, 103427, 24977, 21192, 1.95, 54459, 14937, None),
-        ("2025-09-30", "2025 Q3", 180169, 91499, 17422, 21187, 1.95, 35525, 430, None),
-        ("2025-06-30", "2025 Q2", 167702, 86893, 19171, 18164, 1.68, 32515, 332, None),
-        ("2025-03-31", "2025 Q1", 155667, 78691, 18405, 17127, 1.59, 17015, -8004, None),
-        ("2024-12-31", "2024 Q4", 187792, 88899, 21203, 20004, 1.86, 45636, 17802, None),
-        ("2024-09-30", "2024 Q3", 158877, 77900, 17411, 15328, 1.43, 25971, 3351, None)]},
+        ("2026-09-30", "2026 Q3", 201944, 107371, 28076, 20685, 1.89, 42422, -34837, None, 173125),
+        ("2026-06-30", "2026 Q2", 200606, 104828, 27461, 62647, 5.75, 45387, -8821, None, 128894),
+        ("2026-03-31", "2026 Q1", 181519, 94056, 23852, 30255, 2.78, 26032, -18171, None, 119074),
+        ("2025-12-31", "2025 Q4", 213386, 103427, 24977, 21192, 1.95, 54459, 14937, None, 65648),
+        ("2025-09-30", "2025 Q3", 180169, 91499, 17422, 21187, 1.95, 35525, 430, None, 50742),
+        ("2025-06-30", "2025 Q2", 167702, 86893, 19171, 18164, 1.68, 32515, 332, None, 50718),
+        ("2025-03-31", "2025 Q1", 155667, 78691, 18405, 17127, 1.59, 17015, -8004, None, 53374),
+        ("2024-12-31", "2024 Q4", 187792, 88899, 21203, 20004, 1.86, 45636, 17802, None, 52623),
+        ("2024-09-30", "2024 Q3", 158877, 77900, 17411, 15328, 1.43, 25971, 3351, None, 54890)]},
     "META": {"name": "메타", "rows": [
-        ("2026-09-30", "2026 Q3", 64601, 51232, 12988, 9860, 3.83, 32785, -1157, None),
-        ("2026-06-30", "2026 Q2", 60801, 49471, 18775, 15848, 6.18, 31862, 1746, None),
-        ("2026-03-31", "2026 Q1", 56311, 46093, 22872, 26773, 10.44, 32226, 13229, None),
-        ("2025-12-31", "2025 Q4", 59893, 48987, 24745, 22768, 8.88, 36214, 14831, None),
-        ("2025-09-30", "2025 Q3", 51242, 42036, 20535, 2709, 1.05, 29999, 11170, None),
-        ("2025-06-30", "2025 Q2", 47516, 39025, 20441, 18337, 7.14, 25561, 9023, None),
-        ("2025-03-31", "2025 Q1", 42314, 34742, 17555, 16644, 6.43, 24026, 11085, None),
-        ("2024-12-31", "2024 Q4", 48385, 39546, 23364, 20838, 8.02, 27988, 13563, None),
-        ("2024-09-30", "2024 Q3", 40589, 33214, 17350, 15688, 6.03, 24724, 16466, None)]},
+        ("2026-09-30", "2026 Q3", 64601, 51232, 12988, 9860, 3.83, 32785, -1157, None, 80922),
+        ("2026-06-30", "2026 Q2", 60801, 49471, 18775, 15848, 6.18, 31862, 1746, None, 83664),
+        ("2026-03-31", "2026 Q1", 56311, 46093, 22872, 26773, 10.44, 32226, 13229, None, 58748),
+        ("2025-12-31", "2025 Q4", 59893, 48987, 24745, 22768, 8.88, 36214, 14831, None, 58744),
+        ("2025-09-30", "2025 Q3", 51242, 42036, 20535, 2709, 1.05, 29999, 11170, None, 28834),
+        ("2025-06-30", "2025 Q2", 47516, 39025, 20441, 18337, 7.14, 25561, 9023, None, 28832),
+        ("2025-03-31", "2025 Q1", 42314, 34742, 17555, 16644, 6.43, 24026, 11085, None, 28829),
+        ("2024-12-31", "2024 Q4", 48385, 39546, 23364, 20838, 8.02, 27988, 13563, None, 28826),
+        ("2024-09-30", "2024 Q3", 40589, 33214, 17350, 15688, 6.03, 24724, 16466, None, 28823)]},
     "PLTR": {"name": "팔란티어", "rows": [
         ("2026-09-30", "2026 Q3", 2313, 1930, 1084.8, 1128, 0.44, 1205, 1197, None),
         ("2026-06-30", "2026 Q2", 1935, 1639, 912.0, 1062, 0.41, 1216, 1202, None),
@@ -2747,6 +2749,26 @@ EARN_BASE = {
         ("2025-09-30", "2025 Q3", 1382, 605, -3089, -12138, -6.59, -511, -604, None),
         ("2025-06-30", "2025 Q2", 787, 277.5, -1200, -6377, -3.57, -756.5, -765.5, None),
         ("2025-03-31", "2025 Q1", 376, -133.5, -935, -6592, -3.63, -756.5, -765.5, None)]},
+    "MU": {"name": "마이크론", "rows": [
+        ("2026-12-03", "2027 Q1", 63613, 55165, 52763, 47211, 41.19, 48248, 35038, 43528),
+        ("2026-09-03", "2026 Q4", 54229, 47047, 43751, 37701, 32.85, 43973, 32863, 36197),
+        ("2026-05-28", "2026 Q3", 41456, 35056, 33318, 28243, 24.67, 25388, 17562, 31025),
+        ("2026-02-26", "2026 Q2", 23860, 17755, 16135, 13785, 12.07, 11903, 5516, 17314),
+        ("2025-11-27", "2026 Q1", 13643, 7646, 6136, 5240, 4.60, 8411, 3022, 10184),
+        ("2025-08-28", "2025 Q4", 11315, 5054, 3654, 3201, 2.83, 5730, 72, 9265),
+        ("2025-05-29", "2025 Q3", 9301, 3508, 2169, 1885, 1.68, 4609, 1671, 7436),
+        ("2025-02-27", "2025 Q2", 8053, 2963, 1773, 1583, 1.41, 3942, -113, 6504),
+        ("2024-11-28", "2025 Q1", 8709, 3348, 2174, 1870, 1.67, 3244, 38, 7423)]},
+    "MSFT": {"name": "마이크로소프트", "rows": [
+        ("2026-09-30", "2027 Q1", 92279, 62559, 45915, 36629, 4.92, 58000, 18633, None, 31090),
+        ("2026-06-30", "2026 Q4", 90007, 60482, 40603, 35766, 4.81, 55441, 19639, None, 31067),
+        ("2026-03-31", "2026 Q3", 82886, 56058, 38398, 31778, 4.27, 46679, 15803, None, 31423),
+        ("2025-12-31", "2026 Q2", 81273, 55295, 38275, 38458, 5.16, 35758, 5882, None, 35425),
+        ("2025-09-30", "2026 Q1", 77673, 53630, 37961, 27747, 3.72, 45057, 25663, None, 35376),
+        ("2025-06-30", "2025 Q4", 76441, 52427, 34323, 27233, 3.65, 42647, 25568, None, 40152),
+        ("2025-03-31", "2025 Q3", 70066, 48147, 32000, 25824, 3.46, 37044, 20299, None, 39882),
+        ("2024-12-31", "2025 Q2", 69632, 47833, 31653, 24108, 3.23, 22291, 6487, None, 39722),
+        ("2024-09-30", "2025 Q1", 65585, 45486, 30552, 24667, 3.30, 34180, 19257, None, 42868)]},
 }
 # 회사가 밝힌 일회성 비용(백만 달러). 영업이익을 비교할 때 빼고, 뺐다는 사실을 화면에 적는다.
 EARN_ONEOFF = {
@@ -2754,6 +2776,45 @@ EARN_ONEOFF = {
     "GOOGL": {"2025-09-30": (3500, "EU 과징금 35억 달러")},
     "AMZN": {"2025-09-30": (4300, "미국 공정위(FTC) 합의금 25억 달러와 퇴직 비용 18억 달러")},
 }
+# 다음 실적의 시장 예상(야후 컨센서스, EARN_BASE_DATE에 저장). 매출은 백만 달러, 순서는 평균·최저·최고. past는 최근 EPS가 예상을 넘은 정도(%)
+EARN_NEXT = {
+    "NVDA": {"q": "2027-01-31", "day": "2027-02-24", "eps": (2.87, 2.54, 3.11), "rev": (130445, 116668, 138004), "past": (5.3, 5.5, 6.2, 8.3)},
+    "GOOGL": {"q": "2026-12-31", "day": "2027-02-03", "eps": (3.25, 2.90, 3.72), "rev": (142260, 139000, 148055), "past": (7.0, 91.6, 214.2, -29.5)},
+    "AMZN": {"q": "2026-12-31", "day": "2027-02-04", "eps": (2.49, 2.36, 2.80), "rev": (245002, 242221, 247472), "past": (-0.5, 68.2, 215.1, -3.5)},
+    "META": {"q": "2026-12-31", "day": "2027-01-27", "eps": (8.72, 8.23, 9.65), "rev": (75194, 74010, 76065), "past": (8.0, 56.8, -14.4, -29.3)},
+    "PLTR": {"q": "2026-12-31", "day": "2027-02-01", "eps": (0.52, 0.50, 0.59), "rev": (2673, 2650, 2772), "past": (8.6, 18.1, 18.5, 8.4)},
+    "ANET": {"q": "2026-12-31", "day": "2027-02-09", "eps": (1.29, 1.26, 1.37), "rev": (3973, 3914, 4131), "past": (8.2, 7.7, 15.2, 11.0)},
+    "SPCX": {"q": "2026-12-31", "day": "2027-02-09", "eps": (0.36, 0.07, 0.75), "rev": (22784, 19095, 25201), "past": (68.9, 112.5)},
+    "ANT": {"q": "2026-12-31", "day": "", "eps": (-0.17, -0.58, 0.31), "rev": (20440, 19062, 24289), "past": ()},
+    "MU": {"q": "2027-03-04", "day": "2027-03-24", "eps": (43.59, 43.01, 44.50), "rev": (68549, 67268, 70826), "past": (33.2, 21.4, 5.0, 3.9)},
+    "MSFT": {"q": "2026-12-31", "day": "2027-01-27", "eps": (4.85, 4.78, 4.97), "rev": (96665, 95582, 97868), "past": (5.7, 4.9, 11.8, 3.6)},
+}
+# 회사가 직접 밝힌 가이던스. 발표문에만 있어 자동으로 받을 수 없다 (새 실적이 나오면 화면에서 사라진다)
+EARN_GUIDE = {
+    "NVDA": {"day": "2026-11-17", "rev": (126100, 133900), "more": ["매출총이익률 71–72% 예상 (지난 분기 74.8%)", "한 주 더 긴 14주 분기이고, 중국 데이터센터 매출은 넣지 않은 숫자"]},
+    "GOOGL": {"day": "2026-10-28", "rev": None, "more": ["분기 매출 전망은 내지 않는 회사", "2026년 설비투자 1,950–2,050억 달러, 2027년에는 크게 더 늘린다고 밝힘"]},
+    "AMZN": {"day": "2026-10-29", "rev": (240000, 247000), "more": ["영업이익 285–335억 달러 예상 (1년 전 250억 달러)", "2026년 설비투자 약 2,200억 달러"]},
+    "META": {"day": "2026-10-21", "rev": (73000, 76000), "more": ["2026년 설비투자 1,350–1,450억 달러 (리스 상환 포함)", "2026년 총비용 1,750–1,790억 달러"]},
+    "PLTR": {"day": "2026-11-02", "rev": (2649, 2653), "more": ["조정 영업이익 16.4억 달러 예상", "2026년 전체 매출 전망을 85.3억 달러로 올림"]},
+    "ANET": {"day": "2026-11-03", "rev": (3900, 4000), "more": ["조정 영업이익률 48–49% 예상", "2027년 매출 약 185억 달러 예상 (38–40% 증가)"]},
+    "SPCX": {"day": "2026-10-20", "rev": None, "more": ["4분기 설비투자 350–400억 달러 예상 (지난 분기 196억 달러)", "매출 가이던스는 확인하지 못함"]},
+    "ANT": {"day": "", "rev": None, "more": ["회사 가이던스는 확인하지 못함"]},
+    "MU": {"day": "2026-12-17", "rev": (66500, 69500), "more": ["매출총이익률 약 87% 예상 (지난 분기 86.7%)", "조정 EPS 43.5달러 안팎 (위아래 1달러)"]},
+    "MSFT": {"day": "2026-10-28", "rev": (96000, 97100), "more": ["분기 설비투자 500억 달러 이상, 2026년 약 1,700억 달러 (리스 포함)"]},
+}
+# AI 투자 흐름: 빅테크가 쓰는 설비투자가 납품 회사의 매출이 된다. 분류와 의존도는 2026-12-25 기준 저장값
+AI_BIG4 = ("GOOGL", "AMZN", "META", "MSFT")
+AI_SPENDERS = set(AI_BIG4) | {"GOOG", "ORCL", "SPCX", "CRWV", "NBIS"}
+AI_MEMORY = {"MU", "SNDK", "WDC", "STX"}
+AI_SUPPLIERS = {
+    "NVDA": "매출의 **52%가 대형 클라우드**, 41%가 AI 전문 클라우드와 기업 고객입니다 (2027회계연도 3분기). 엔비디아는 뒤쪽 고객 일부의 자금 조달 위험을 언급했습니다. 이쪽은 브리핑 탭의 하이일드 스프레드도 같이 보세요.",
+    "ANET": "**고객 두 곳이 매출의 42%**입니다 (2025년). 예전 공시에 적힌 이름은 마이크로소프트와 메타입니다.",
+    "MU": "매출의 **약 3분의 2가 데이터센터**에서 나옵니다. 다만 매출의 10%를 넘는 고객은 없습니다 (2027회계연도 1분기).",
+    **{s: "" for s in ("AVGO", "AMD", "MRVL", "SMCI", "DELL", "VRT", "CRDO", "COHR", "LITE", "SNDK", "WDC", "STX", "AMAT", "LRCX", "KLAC")},
+}
+AI_PLAN = {"until": "2027-01-27", "text": "네 곳이 밝힌 2026년 투자 계획은 합쳐서 약 7,300억 달러로, 2025년(약 3,760억)의 두 배쯤입니다. 구글은 2027년에 크게 더 늘린다고 했습니다 (10월 발표)."}
+AI_MEMORY_NOTE = "메모리는 호황과 불황을 오가는 업종이라, 실적이 가장 좋을 때가 고점인 경우가 많았습니다. 마이크론 영업이익률이 5년 최고였던 분기는 2009–2025년에 11번 있었고, 발표 뒤 1년 주가는 7번 내렸습니다 (중간값 −12%, 나머지 분기는 +38%)."
+IG_BASE = {"date": "2026-12-23", "now": 0.96, "ago": 0.84}  # 우량채(투자등급) 스프레드 %, ago = 석 달 전
 # 은행·보험사 표시: 이 항목이 있으면 현금흐름과 외상값은 뜻이 달라 비교하지 않는다
 EARN_FIN_TAGS = ("NoninterestIncome", "InterestAndDividendIncomeOperating", "InterestExpenseDeposits", "PremiumsEarnedNet")
 EARN_ETFS = INDEX_ETFS | set(SECTOR_ETFS) | {"TQQQ", "SQQQ", "QLD", "SOXL", "SOXS", "SMH", "SOXX", "SCHD", "JEPI", "JEPQ", "TLT", "GLD", "SLV", "ARKK", "VT", "VUG", "VTV"}
@@ -2803,7 +2864,7 @@ def parse_company_facts(j: dict) -> dict | None:
         merged = {}
         for tag in tags:
             facts = items(tag, key == "eps")
-            if key == "ar":
+            if key in ("ar", "debt"):  # 기간이 아니라 그날의 잔액
                 got = {}
                 for f in sorted(facts, key=lambda x: x.get("filed") or ""):
                     if f.get("end") and f.get("val") is not None:
@@ -2834,7 +2895,7 @@ def parse_company_facts(j: dict) -> dict | None:
             "end": e, "label": f"{k // 4} Q{k % 4 + 1}" if fy else "",
             "rev": mil(rev), "gp": mil(gp if gp is not None else (rev - cost if rev is not None and cost is not None else None)),
             "oi": mil(series["oi"].get(e)), "ni": mil(series["ni"].get(e)), "eps": series["eps"].get(e),
-            "cfo": mil(cfo), "fcf": mil(cfo - capex) if cfo is not None and capex is not None else None, "ar": mil(series["ar"].get(e)),
+            "cfo": mil(cfo), "fcf": mil(cfo - capex) if cfo is not None and capex is not None else None, "ar": mil(series["ar"].get(e)), "debt": mil(series["debt"].get(e)),
         })
     name = re.sub(r"\s*/.*$", "", str(j.get("entityName") or "")).strip()
     fin = any(str(f.get("end") or "") >= ends[-1] for tag in EARN_FIN_TAGS for f in items(tag))
@@ -3028,6 +3089,8 @@ def analyze_earnings(data: dict, symbol: str = "") -> dict:
 
     if data.get("note") and data.get("note_end") == now["end"]:
         notes.append(data["note"])
+    if symbol in AI_MEMORY:
+        notes.append(AI_MEMORY_NOTE)
     n0, raw = now.get("ni"), now.get("oi")
     if n0 is not None and raw and not notes and not (0.5 <= n0 / raw <= 1.1 and raw > 0):
         warn.append(f"순이익({usd_kr(n0)})이 영업이익({usd_kr(raw)})과 많이 다릅니다. 투자 평가손익이나 세금이 섞인 것이니 본업은 영업이익으로 보세요.")
@@ -3072,12 +3135,225 @@ def earnings_summary(symbol: str, data: dict, a: dict) -> list[str]:
     return [first] + ["⚠️ " + w for w in a["warn"][:3]] + ["📌 " + n for n in a["notes"]]
 
 
-def next_earnings_text(symbol: str, events: list[dict]) -> str:
-    today = datetime.now(US_TZ).date().isoformat()
-    hits = sorted(e["date"] for e in events if "실적" in e.get("title", "") and symbol in [t.strip() for t in str(e.get("tickers", "")).split(",")] and str(e.get("date", "")) >= today)
-    if hits:
-        return f" · 다음 실적 {int(hits[0][5:7])}/{int(hits[0][8:10])} 무렵 (예상)"
-    return " · 다음 실적일 미정" if symbol in EARN_BASE else ""
+def usd_eps(v: float) -> str:
+    return f"{'-' if v < 0 else ''}${abs(v):,.2f}"
+
+
+def usd_range(lo: float, hi: float) -> str:
+    a, b = usd_kr(lo).replace("억 달러", ""), usd_kr(hi)
+    return f"약 {b}" if a == b.replace("억 달러", "") else f"{a}–{b}"
+
+
+def next_report(symbol: str, data: dict | None, events: list[dict], ask: bool = False) -> dict | None:
+    """다음 실적: 발표 예상일, 시장 예상(야후), 회사 가이던스(저장값). ask일 때만 야후에 묻는다 (종목당 12시간에 1번)."""
+    if not data:
+        return None
+    today = datetime.now(US_TZ).date()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    last = data["rows"][0]["end"]
+    base, guide = EARN_NEXT.get(symbol), EARN_GUIDE.get(symbol)
+    if base and (base["q"] <= last or (base["day"] or (date.fromisoformat(base["q"]) + timedelta(days=60)).isoformat()) < yesterday):
+        base = guide = None  # 저장해 둔 분기는 이미 발표됐다
+    hit = _market_store()["est"].get(symbol)
+    live = hit["data"] if hit else None
+    if ask and (not base or (today - date.fromisoformat(EARN_BASE_DATE)).days >= 3):
+        live = fetch_estimates(symbol)[0] or live
+    now = live if live and (live["eps"] is not None or live["rev"]) and (not live["date"] or live["date"] >= yesterday) else None
+    if now:
+        eps, rev, day, sure = (now["eps"], now["eps_lo"], now["eps_hi"]), tuple(None if v is None else v / 1e6 for v in (now["rev"], now["rev_lo"], now["rev_hi"])), now["date"], now["sure"]
+        asof = kst_text(hit["ts"] if hit else _market_store()["est"][symbol]["ts"], "%m/%d")
+    elif base:
+        eps, rev, day, sure, asof = base["eps"], base["rev"], base["day"], False, EARN_BASE_DATE[5:].replace("-", "/")
+    else:
+        eps, rev, day, sure, asof = (None,) * 3, (None,) * 3, "", False, ""
+    known = sorted(
+        e["date"] for e in events
+        if "실적" in e.get("title", "") and "해제" not in e.get("title", "") and symbol in [t.strip() for t in str(e.get("tickers", "")).split(",")] and str(e.get("date", "")) >= today.isoformat()
+    )
+    days = sorted({d for d in known[:1] + [day] if d and d >= yesterday})
+    if sure and day:
+        when = f"{int(day[5:7])}/{int(day[8:10])} 발표"
+    elif days:
+        first, final = days[0], days[-1]
+        when = f"{int(final[5:7])}/{int(final[8:10])} 무렵" if _days_between(first, final) <= 1 else f"{int(first[5:7])}/{int(first[8:10])}–{int(final[5:7])}/{int(final[8:10])} 사이"
+        when += " (미확정)"
+    else:
+        when = "발표일 미정" if base or symbol in EARN_BASE else ""
+    if base:
+        q_end = base["q"]
+    else:  # 야후가 아는 마지막 발표 분기의 다음 분기 (저장값이 한 분기 늦어도 맞게 비교하려고)
+        done = live["past"][-1]["q"] if live and live["past"] and live["past"][-1]["q"] else last
+        q_end = (date.fromisoformat(done) + timedelta(days=91)).isoformat()
+    ago = next((r for r in data["rows"] if abs(_days_between(r["end"], q_end) - 365) <= 20), {})
+    past = [(p["act"] - p["est"]) / abs(p["est"]) * 100.0 for p in live["past"]] if live and live["past"] else list((base or {}).get("past", ()))
+    if eps[0] is None and not rev[0] and not guide and not when:
+        return None
+    return {"symbol": symbol, "when": when, "eps": eps, "rev": rev, "growth": _growth(rev[0], ago.get("rev")), "asof": asof, "guide": guide, "past": past}
+
+
+def report_line(rep: dict | None) -> str:
+    """한 줄 요약: 발표 예상일 · 예상 매출 · 예상 EPS"""
+    if not rep:
+        return ""
+    parts = [f"다음 실적 {rep['when']}" if rep["when"] else "다음 실적"]
+    if rep["rev"][0]:
+        parts.append(f"예상 매출 {usd_kr(rep['rev'][0])}" + (f" ({_pct_kr(rep['growth'])})" if rep["growth"] is not None else ""))
+    if rep["eps"][0] is not None:
+        parts.append(f"예상 EPS {usd_eps(rep['eps'][0])}")
+    return "📅 " + " · ".join(parts)
+
+
+def report_card_html(rep: dict, data: dict) -> str:
+    cells = []
+    rev, eps, guide = rep["rev"], rep["eps"], rep["guide"]
+    if rev[0]:
+        g_now = _growth(data["rows"][0]["rev"], (_year_ago(data["rows"], 0) or {}).get("rev"))
+        cells.append({"icon": "📈", "title": "시장 예상 매출", "value": usd_kr(rev[0]), "light": "",
+                      "sub": (_vs_year_ago(rep["growth"]) + (f" (지난 분기엔 {_pct_kr(g_now)})" if g_now is not None else "")) if rep["growth"] is not None else "1년 전 분기 자료 없음"})
+    if eps[0] is not None:
+        cells.append({"icon": "💲", "title": "시장 예상 EPS", "value": usd_eps(eps[0]), "light": "", "sub": f"예상 범위 {usd_eps(eps[1])}–{usd_eps(eps[2])}" if eps[1] is not None and eps[2] is not None else ""})
+    if guide and guide["rev"]:
+        lo, hi = guide["rev"]
+        cells.append({"icon": "🏢", "title": "회사 가이던스 (매출)", "value": usd_range(lo, hi), "light": "", "sub": f"{int(guide['day'][5:7])}/{int(guide['day'][8:10])} 발표"})
+        if rev[0]:
+            place = "상단보다 높음" if rev[0] > hi else ("하단보다 낮음" if rev[0] < lo else "범위 안")
+            cells.append({"icon": "👀", "title": "시장 눈높이", "value": f"{(rev[0] / ((lo + hi) / 2) - 1) * 100:+.1f}%", "light": "" if place == "범위 안" else "🟡", "sub": f"가이던스 중간값 대비 · {place}"})
+    lines = [f"🏢 {m}" for m in (guide or {}).get("more", [])]
+    if rep["past"]:
+        n_up = sum(p >= 0 for p in rep["past"])
+        wild = " 투자 평가손익이 섞인 숫자라 들쭉날쭉합니다." if rep["symbol"] in ("GOOGL", "GOOG", "AMZN", "META") else ""
+        lines.append(f"🎯 최근 {len(rep['past'])}번 중 {n_up}번 EPS 예상을 넘음 (가장 최근 {rep['past'][-1]:+.1f}%).{wild}")
+    foot = " · ".join(t for t in ((f"시장 예상은 야후가 모은 증권사 평균 ({rep['asof']})" if cells and rep["asof"] else ""), ("가이던스는 회사 발표문" if guide and guide["day"] else "")) if t)
+    return (
+        f'<div class="stock-card"><div class="stock-card-head"><div style="font-size:15px; font-weight:800;">📅 다음 실적</div>'
+        f'<div style="font-size:13px; font-weight:700;">{html.escape(rep["when"])}</div></div>'
+        + (earnings_cells_html({"checks": cells}) if cells else '<div style="font-size:13px; color:#cbd5e1;">시장 예상치를 아직 받지 못했습니다.</div>')
+        + "".join(f'<div style="font-size:12.5px; color:#cbd5e1; margin-top:6px; line-height:1.5;">{html.escape(t)}</div>' for t in lines)
+        + (f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">{html.escape(foot)}</div>' if foot else "") + "</div>"
+    )
+
+
+# ---------- AI 돈줄: 빅테크 투자 → 번 돈 → 빌린 돈 → 빌리는 값 ----------
+def ig_spread() -> dict:
+    """우량채(투자등급) 신용 스프레드. 빅테크가 돈 빌리는 값의 잣대라 하이일드 대신 이것을 본다. FRED 키가 있으면 12시간에 1번 묻는다."""
+    memo, key = _market_store()["ig"], get_fred_api_key()
+    if key and key.isascii() and time.time() - memo.get("ts", 0.0) > (43200 if memo.get("ok") else 600):
+        memo["ts"] = time.time()
+        try:
+            rows = _fred_fetch_one("BAMLC0A0CM", key)
+            cut = (date.fromisoformat(rows[-1][0]) - timedelta(days=91)).isoformat()
+            old = [v for d, v in rows if d <= cut] or [rows[0][1]]
+            memo.update(ok=True, date=rows[-1][0], now=rows[-1][1] / 100.0, ago=old[-1] / 100.0)
+        except FredError:
+            memo["ok"] = False
+    x = {**IG_BASE, **{k: memo[k] for k in ("date", "now", "ago") if k in memo}}
+    wide = x["now"] - x["ago"]
+    if (datetime.now(US_TZ).date() - date.fromisoformat(x["date"])).days > 45:
+        light = "⚪"  # 오래된 값은 판단하지 않는다
+    elif x["now"] >= 1.5 or wide >= 0.4:
+        light = "🔴"
+    elif x["now"] >= 1.2 or wide >= 0.1:
+        light = "🟡"
+    else:
+        light = "🟢"
+    return {"icon": "📉", "title": "빌리는 값 (우량채 스프레드)", "value": f"{x['now']:.2f}%", "light": light, "sub": f"석 달 전 {x['ago']:.2f}% · {int(x['date'][5:7])}/{int(x['date'][8:10])} 기준"}
+
+
+def _load_light(load: float) -> str:
+    """번 현금 중 설비투자 비중. 2012–2025년 빅테크 4곳 합계는 69%를 넘은 적이 없다."""
+    return "🔴" if load > 100 else ("🟡" if load >= 70 else "🟢")
+
+
+def _debt_light(times: float) -> str:
+    return "🔴" if times >= 1.5 else ("🟡" if times >= 1.2 else "🟢")
+
+
+def ai_money_chain() -> dict | None:
+    """빅테크 4곳 합계: 투자 속도, 번 현금으로 감당되는지, 빌린 돈, 빌리는 값"""
+    books = [(get_earnings(s, ask=bool(sec_mail()))[0] or {}).get("rows") for s in AI_BIG4]
+    if not all(books):
+        return None
+    end = min(rows[0]["end"] for rows in books)  # 네 곳이 모두 발표한 가장 최근 분기
+
+    def total(day: str, pick) -> float | None:
+        vals = []
+        for rows in books:
+            r = next((r for r in rows if abs(_days_between(r["end"], day)) <= 12), None)
+            v = pick(r) if r else None
+            if v is None:
+                return None
+            vals.append(v)
+        return sum(vals)
+
+    back = lambda day, n: (date.fromisoformat(day) - timedelta(days=n)).isoformat()
+    spend = lambda r: r["cfo"] - r["fcf"] if r["cfo"] is not None and r["fcf"] is not None else None
+    cap, cap1, cap_q, cap_q1 = (total(back(end, n), spend) for n in (0, 365, 91, 456))
+    cfo, cfo1 = (total(back(end, n), lambda r: r["cfo"]) for n in (0, 365))
+    if not (cap and cap1 and cfo and cfo1):
+        return None
+    g, g_q = _growth(cap, cap1), _growth(cap_q, cap_q1)
+    load, load1 = cap / cfo * 100.0, cap1 / cfo1 * 100.0
+    slow = g_q is not None and g < g_q - max(5.0, abs(g_q) * 0.2)
+    checks = [
+        {"icon": "🏗️", "title": "빅테크 4곳 설비투자", "value": usd_kr(cap), "light": "🔴" if g < 0 else ("🟡" if slow else "🟢"), "sub": _vs_year_ago(g) + (f" (직전 분기엔 {_pct_kr(g_q)})" if g_q is not None else "")},
+        {"icon": "💸", "title": "번 현금 중 투자 비중", "value": f"{load:.0f}%", "light": _load_light(load), "sub": f"1년 전 {load1:.0f}% · 100%를 넘으면 모자람"},
+    ]
+    debt, debt1 = (total(back(end, n), lambda r: r.get("debt")) for n in (0, 365))
+    if debt and debt1:
+        checks.append({"icon": "🏦", "title": "빌린 돈 (장기 차입금)", "value": usd_kr(debt), "light": _debt_light(debt / debt1), "sub": f"1년 전 {usd_kr(debt1)} ({debt / debt1:.1f}배)"})
+    checks.append(ig_spread())
+    if g < 0:
+        state, say = "🔴 투자 감소", "빅테크 투자가 1년 전보다 줄었습니다. 납품 회사 매출에 부담입니다."
+    elif slow:
+        state, say = "🟡 투자 둔화", "투자가 늘고는 있지만 속도가 느려졌습니다. 납품 회사 매출 증가도 느려질 수 있습니다."
+    elif load > 100:
+        state, say = "🟠 빌린 돈에 기대는 투자", "투자가 빠르게 늘어 납품 회사 매출을 받쳐 줍니다. 다만 번 돈보다 더 쓰고 있어, 투자 계획이 줄거나 빌리는 값이 뛰면 납품 회사 실적이 먼저 흔들릴 수 있습니다."
+    else:
+        state, say = "🟢 번 돈으로 투자 확대", "번 돈 안에서 투자를 늘리고 있어 납품 회사에 좋은 환경입니다."
+    plan = AI_PLAN["text"] if datetime.now(US_TZ).date().isoformat() < AI_PLAN["until"] else ""
+    foot = f"구글·아마존·메타·마이크로소프트 합계 ({end[:4]}년 {int(end[5:7])}월에 끝난 분기) · 종목 판정에는 넣지 않은 참고 자료"
+    return {"state": state, "say": say, "checks": checks, "plan": plan, "foot": foot}
+
+
+def chain_card_html(title: str, state: str, checks: list[dict], texts: list[str], foot: str) -> str:
+    return (
+        f'<div class="stock-card" style="border-left:4px solid #a78bfa;"><div class="stock-card-head"><div style="font-size:15px; font-weight:800;">🔗 {html.escape(title)}</div>'
+        f'<div style="font-size:12.5px; font-weight:700;">{html.escape(state)}</div></div>{earnings_cells_html({"checks": checks})}'
+        + "".join(f'<div style="font-size:13px; color:#e2e8f0; margin-top:8px; line-height:1.55;">{md_bold_to_html(t)}</div>' for t in texts if t)
+        + f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">{html.escape(foot)}</div></div>'
+    )
+
+
+def invest_payback(symbol: str, data: dict | None) -> float | None:
+    """지난해 설비투자 100달러당, 그 뒤 1년 동안 늘어난 영업이익(달러). 대략적인 투자 효율"""
+    rows = (data or {}).get("rows", [])[:8]
+    if len(rows) < 8 or _days_between(rows[7]["end"], rows[0]["end"]) > 660 or any(r["oi"] is None for r in rows) or any(r["cfo"] is None or r["fcf"] is None for r in rows[4:]):
+        return None
+    once = EARN_ONEOFF.get(symbol, {})
+    oi = [r["oi"] + once.get(r["end"], (0,))[0] for r in rows]
+    spent = sum(r["cfo"] - r["fcf"] for r in rows[4:])
+    return (sum(oi[:4]) - sum(oi[4:])) / spent * 100.0 if spent > 0 else None
+
+
+def spender_card_html(symbol: str, data: dict) -> str:
+    """투자를 크게 하는 회사: 번 돈으로 감당되는지, 얼마나 빌렸는지, 투자가 이익이 되는지"""
+    now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
+    checks = []
+    if now.get("cfo") and now["cfo"] > 0 and now.get("fcf") is not None:
+        load = (now["cfo"] - now["fcf"]) / now["cfo"] * 100.0
+        old = f"1년 전 {(ago['cfo'] - ago['fcf']) / ago['cfo'] * 100:.0f}% · " if ago.get("cfo") and ago["cfo"] > 0 and ago.get("fcf") is not None else ""
+        checks.append({"icon": "💸", "title": "번 현금 중 투자 비중", "value": f"{load:.0f}%", "light": _load_light(load), "sub": old + "100%를 넘으면 모자람"})
+    if now.get("debt") and ago.get("debt"):
+        checks.append({"icon": "🏦", "title": "빌린 돈 (장기 차입금)", "value": usd_kr(now["debt"]), "light": _debt_light(now["debt"] / ago["debt"]), "sub": f"1년 전 {usd_kr(ago['debt'])} ({now['debt'] / ago['debt']:.1f}배)"})
+    pay = invest_payback(symbol, data)
+    if pay is not None:
+        peers = [(EARN_BASE[s]["name"], invest_payback(s, get_earnings(s, ask=False)[0])) for s in AI_BIG4 if s != symbol]
+        checks.append({"icon": "🌱", "title": "투자 100달러당 늘어난 이익", "value": f"{pay:.0f}달러", "light": "", "sub": " · ".join(f"{n} {p:.0f}" for n, p in peers if p is not None)})
+    if not checks:
+        return ""
+    checks.append(ig_spread())
+    texts = ["투자 100달러당 늘어난 이익은 지난해 설비투자와 그 뒤 1년간 늘어난 영업이익을 견준 어림값입니다. 높을수록 투자가 이익으로 잘 돌아온 것입니다."] if pay is not None else []
+    return chain_card_html("AI 투자 부담", "", checks, texts, "종합 판정에는 넣지 않은 참고 자료입니다.")
 
 
 def show_sec_guide() -> None:
@@ -3139,7 +3415,7 @@ def build_earnings_chart(data: dict, by_ni: bool = False):
 
 
 def fetch_estimates(symbol: str) -> tuple[dict | None, str]:
-    """야후의 시장 예상치 (버튼을 켰을 때만, 종목당 요청 1번)."""
+    """야후의 시장 예상치 (종목당 12시간에 1번)."""
     book = _market_store()["est"]
     hit = book.get(symbol)
     if hit and time.time() - hit["ts"] < (43200 if hit["data"] else 600):
@@ -3162,8 +3438,9 @@ def fetch_estimates(symbol: str) -> tuple[dict | None, str]:
         e = (res.get("calendarEvents") or {}).get("earnings") or {}
         days = [datetime.fromtimestamp(num(d), timezone.utc).date().isoformat() for d in e.get("earningsDate") or [] if num(d)]
         data = {"past": [p for p in past if p["act"] is not None and p["est"]], "date": days[0] if days else "", "sure": e.get("isEarningsDateEstimate") is False,
-                "eps": num(e.get("earningsAverage")), "rev": num(e.get("revenueAverage"))}
-        if data["past"] or data["eps"]:
+                "eps": num(e.get("earningsAverage")), "eps_lo": num(e.get("earningsLow")), "eps_hi": num(e.get("earningsHigh")),
+                "rev": num(e.get("revenueAverage")), "rev_lo": num(e.get("revenueLow")), "rev_hi": num(e.get("revenueHigh"))}
+        if data["past"] or data["eps"] is not None:
             why = "ok"
         else:
             data = None
@@ -3903,7 +4180,7 @@ elif menu == "📊 실적":
     earn_syms = [s for s in watch_tickers if s not in EARN_ETFS]
     if "earn_pick" not in st.session_state:
         st.session_state.earn_pick = ALL_VIEW
-    picks = [ALL_VIEW] + earn_syms
+    picks = [ALL_VIEW] + earn_syms + [s for s in ("MU", "MSFT") if s not in earn_syms]
     current = st.session_state.earn_pick
     if hasattr(st, "pills"):
         got = st.pills("실적 볼 종목", picks, default=current if current in picks else None, label_visibility="collapsed")
@@ -3941,13 +4218,21 @@ elif menu == "📊 실적":
                 + "".join(f'<div style="margin-top:{6 if n else 0}px;">{md_bold_to_html(t)}</div>' for n, t in enumerate(glance)) + "</div>",
                 unsafe_allow_html=True,
             )
+        if any(s in AI_SUPPLIERS or s in AI_SPENDERS for s in earn_syms):
+            chain = ai_money_chain()
+            if chain:
+                st.markdown(chain_card_html("AI 돈줄 점검", chain["state"], chain["checks"], [chain["say"], chain["plan"]], chain["foot"]), unsafe_allow_html=True)
         for sym, data, a in results:
+            day = EARN_NEXT.get(sym, {}).get("day", "")
+            soon = bool(day) and -1 <= (date.fromisoformat(day) - datetime.now(US_TZ).date()).days <= 10  # 발표가 다가온 종목만 새 예상치를 묻는다
+            line = report_line(next_report(sym, data, cal_dated, ask=soon))
             note = "".join(f'<div style="font-size:12px; color:#cbd5e1; margin-top:6px; line-height:1.5;">📌 {html.escape(n)}</div>' for n in a["notes"])
             st.markdown(
                 f'<div class="stock-card"><div class="stock-card-head"><div><span style="font-size:17px; font-weight:800;">{html.escape(sym)}</span> '
                 f'<span style="font-size:13px; color:#cbd5e1; margin-left:4px;">{html.escape(data["name"])}</span></div>'
-                f'<div style="font-size:12.5px; font-weight:700;">{a["verdict"]}</div></div>{earnings_cells_html(a)}{note}'
-                f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">{html.escape(quarter_kr(a["now"]) + next_earnings_text(sym, cal_dated))}</div></div>',
+                f'<div style="font-size:12.5px; font-weight:700;">{a["verdict"]}{" · 사이클 주의" if sym in AI_MEMORY else ""}</div></div>{earnings_cells_html(a)}{note}'
+                + (f'<div style="font-size:12px; color:#cbd5e1; margin-top:6px; line-height:1.5;">{html.escape(line)}</div>' if line else "")
+                + f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">비교한 분기: {html.escape(quarter_kr(a["now"]))}</div></div>',
                 unsafe_allow_html=True,
             )
         if waiting and sec_mail():
@@ -3969,8 +4254,8 @@ elif menu == "📊 실적":
             st.markdown(
                 f'<div class="stock-card"><div class="stock-card-head"><div><span style="font-size:20px; font-weight:800;">{html.escape(pick)}</span> '
                 f'<span style="font-size:14px; color:#cbd5e1; margin-left:6px;">{html.escape(data["name"])}</span></div>'
-                f'<div style="font-size:13.5px; font-weight:700;">{a["verdict"]}</div></div>'
-                f'<div style="font-size:12px; color:#cbd5e1; margin-bottom:8px;">{html.escape(quarter_kr(now_q) + next_earnings_text(pick, cal_dated))}</div>'
+                f'<div style="font-size:13.5px; font-weight:700;">{a["verdict"]}{" · 사이클 주의" if pick in AI_MEMORY else ""}</div></div>'
+                f'<div style="font-size:12px; color:#cbd5e1; margin-bottom:8px;">{html.escape(quarter_kr(now_q))}</div>'
                 f'{earnings_cells_html(a)}</div>',
                 unsafe_allow_html=True,
             )
@@ -3979,26 +4264,25 @@ elif menu == "📊 실적":
                 + "".join(f'<div style="margin-top:{8 if n else 0}px;">{md_bold_to_html(t)}</div>' for n, t in enumerate(earnings_summary(pick, data, a))) + "</div>",
                 unsafe_allow_html=True,
             )
+            rep = next_report(pick, data, cal_dated, ask=True)
+            if rep:
+                st.markdown(report_card_html(rep, data), unsafe_allow_html=True)
+            if pick in AI_SUPPLIERS:
+                chain = ai_money_chain()
+                if chain:
+                    st.markdown(chain_card_html(
+                        "고객 돈줄 점검", chain["state"], chain["checks"],
+                        [AI_SUPPLIERS[pick] or "빅테크 AI 투자에 납품하는 회사로 분류했습니다. 고객 비중은 저장된 자료가 없습니다.", chain["say"]],
+                        chain["foot"],
+                    ), unsafe_allow_html=True)
+            elif pick in AI_SPENDERS:
+                card = spender_card_html(pick, data)
+                if card:
+                    st.markdown(card, unsafe_allow_html=True)
             st.plotly_chart(build_earnings_chart(data, a["by_ni"]), use_container_width=True, config={"displayModeBar": False})
             gaps = any(_days_between(o["end"], n["end"]) > 130 for n, o in zip(data["rows"], data["rows"][1:]))
             if a["once"] or gaps:
                 st.caption(" ".join((["차트와 아래 표는 공시 그대로의 숫자라 일회성 비용이 들어 있습니다."] if a["once"] else []) + (["빈 칸은 따로 공시되지 않은 분기입니다."] if gaps else [])))
-
-            if st.checkbox("📐 시장 예상치·다음 발표일 보기 (야후에 1번 요청)", value=False, key=f"est_{pick}"):
-                est, est_why = fetch_estimates(pick)
-                if est:
-                    if est["past"]:
-                        beat = [(p["act"] - p["est"]) / abs(p["est"]) * 100.0 for p in est["past"]]
-                        st.markdown(
-                            "**최근 분기 EPS, 예상 대비:** " + " · ".join(f"{p['q'][2:7].replace('-', '/')} {'🟢' if b >= 0 else '🔴'} {b:+.1f}%" for p, b in zip(est["past"], beat))
-                            + f"\n\n{len(beat)}번 중 {sum(b >= 0 for b in beat)}번 예상을 넘었습니다."
-                        )
-                    if est["eps"]:
-                        when = f"{int(est['date'][5:7])}/{int(est['date'][8:10])}{'' if est['sure'] else ' 무렵(미확정)'}" if est["date"] else "미정"
-                        st.markdown(f"**다음 발표 {when}:** 예상 EPS ${est['eps']:,.2f}" + (f", 예상 매출 {usd_kr(est['rev'] / 1e6)}" if est["rev"] else ""))
-                    st.caption("야후가 모은 증권사 예상치입니다. 일회성 비용을 뺀 조정 EPS라서 위 공시 숫자와 다를 수 있습니다.")
-                else:
-                    st.caption("지금은 야후에서 예상치를 받지 못했습니다. 10분쯤 뒤 다시 켜 보세요." if est_why != "empty" else "예상치가 없는 종목입니다.")
 
             eok = lambda v: "-" if v is None else f"{v / 100.0:,.1f}"
             with st.expander("📋 분기별 숫자 보기", expanded=False):
@@ -4053,8 +4337,19 @@ elif menu == "📊 실적":
             - **🧾 외상값 회수 기간:** 물건을 팔고 돈을 받기까지 걸리는 날짜입니다. 1년 전보다 10일 넘게 길어지면 🔴 (자료가 있는 종목만)
             - **종합 판정:** 🟢 수에서 🔴 수를 뺀 값이 3 이상(항목이 3개뿐이면 2 이상)이면 좋아지는 실적, −1 이하면 나빠지는 신호, 그 사이는 엇갈림입니다.
 
+            **📅 다음 실적**
+            - 시장 예상(컨센서스)은 야후가 모은 증권사 평균이고, 가이던스는 회사가 직접 밝힌 전망입니다. 시장 눈높이가 가이던스보다 많이 높으면, 예상대로 나와도 실망할 수 있습니다.
+            - 가이던스는 회사 발표문에만 있어 자동으로 받지 못합니다. 등록 종목과 MU·MSFT만 2026-12-25에 저장해 두었고, 다음 실적이 나오면 화면에서 사라집니다.
+
+            **🔗 AI 돈줄**
+            - 빅테크의 설비투자가 엔비디아·아리스타·마이크론 같은 납품 회사의 매출이 됩니다. 그래서 투자 속도, 번 현금으로 되는지, 빌린 돈, 빌리는 값을 차례로 봅니다.
+            - 종목 판정에는 넣지 않았습니다. 2012년부터 시험해 보니 빅테크 투자 증가율은 마이크론 매출과는 같이 움직였지만(상관 0.61), 엔비디아 매출과는 거의 따로 움직였습니다(0.13).
+            - 부채비율 대신 장기 차입금을 봅니다. 구글은 1년 새 장기 차입금이 5.8배가 됐는데 부채비율은 39%에서 48%로만 바뀌었습니다.
+            - 빌리는 값은 신용이 좋은 회사들의 스프레드(우량채)입니다. 브리핑 탭의 하이일드는 신용이 낮은 회사용이라 빅테크에는 맞지 않습니다.
+            - 신호등 기준(비중 70%·100%, 차입금 1.2배·1.5배, 스프레드 1.2%·1.5%)은 어림으로 정한 값입니다.
+
             **한계**
-            - 숫자만 보고 정한 자동 판정입니다. 일회성 비용은 메타·구글·아마존의 큰 것만 빼 두었고, 검색한 종목은 스스로 걸러 내지 못합니다. 다음 분기 전망도 보지 않습니다.
+            - 숫자만 보고 정한 자동 판정입니다. 일회성 비용은 메타·구글·아마존의 큰 것만 빼 두었고, 검색한 종목은 스스로 걸러 내지 못합니다. 종합 판정은 지나간 실적만 봅니다.
             - 미국 회사는 4분기 보고서를 따로 내지 않아, 4분기는 연간에서 앞 세 분기를 뺀 값입니다.
             - 실적이 좋다고 주가가 오르는 것은 아닙니다. 이 판정이 주가를 맞히는지는 시험하지 않았습니다.
             - 분기 보고서는 실적 발표보다 며칠에서 몇 주 늦게 SEC에 올라올 수 있습니다.
@@ -4111,6 +4406,17 @@ elif menu == "📅 주요일정":
                 f' · 출처: <a href="{html.escape(ev["url"])}" target="_blank" style="color:#7dd3fc; text-decoration:none;">{html.escape(ev["source"])} ↗</a>'
                 if ev.get("url") else ""
             )
+            hint = ""
+            if "실적" in ev["title"] and "해제" not in ev["title"] and ev["tickers"].strip() in EARN_BASE:
+                sym = ev["tickers"].strip()
+                rep = next_report(sym, get_earnings(sym, ask=False)[0], cal_dated)
+                if rep and rep["rev"][0]:
+                    bits = [f"시장 예상 매출 {usd_kr(rep['rev'][0])}" + (f" ({_pct_kr(rep['growth'])})" if rep["growth"] is not None else "")]
+                    if rep["eps"][0] is not None:
+                        bits.append(f"EPS {usd_eps(rep['eps'][0])}")
+                    if rep["guide"] and rep["guide"]["rev"]:
+                        bits.append(f"회사 가이던스 매출 {usd_range(*rep['guide']['rev'])}")
+                    hint = f'<div style="font-size:12.5px; color:#fde68a; line-height:1.5; margin-bottom:4px;">📊 {html.escape(" · ".join(bits))} ({rep["asof"]} 기준)</div>'
             st.markdown(
                 f'<div class="cal-card" style="border-left:4px solid {border_c};">'
                 f'<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:12px; color:#94a3b8; margin-bottom:4px;">'
@@ -4118,7 +4424,7 @@ elif menu == "📅 주요일정":
                 f'<span><b>{ev["imp"]}</b></span>'
                 f'</div>'
                 f'<div style="font-size:14.5px; font-weight:700; margin-bottom:4px;">{html.escape(ev["title"])}</div>'
-                f'<div style="font-size:12.5px; color:#cbd5e1; line-height:1.5; margin-bottom:4px;">👉 {html.escape(ev["check"])}</div>'
+                f'<div style="font-size:12.5px; color:#cbd5e1; line-height:1.5; margin-bottom:4px;">👉 {html.escape(ev["check"])}</div>{hint}'
                 f'<div style="font-size:11.5px; color:#94a3b8;">관련 종목: <b>{html.escape(ev["tickers"])}</b>{link_html}</div>'
                 f'</div>',
                 unsafe_allow_html=True,
