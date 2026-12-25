@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import math
@@ -8,7 +10,7 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="옵션 감마 채널 레이더 v2",
+    page_title="옵션 감마 채널 레이더 v3",
     page_icon="📡",
     layout="centered",
 )
@@ -24,6 +26,13 @@ TARGET_PLANS = {
     "META": {"t1": 748.0, "q1": 20, "t2": None, "q2": 0, "note": "감마 쿠션 최상, 코어 유지"},
     "NVDA": {"t1": None, "q1": 0, "t2": 152.5, "q2": 50, "note": "코어 유지 ($134 이탈 감시)"},
 }
+
+MACRO_SPECS = [
+    {"key": "VIX", "label": "VIX (변동성)", "tickers": ["^VIX"], "warn": 20.0, "danger": 25.0, "fmt": "{:.2f}", "scale_10y": False},
+    {"key": "US10Y", "label": "미 10년물", "tickers": ["^TNX"], "warn": 4.80, "danger": 5.00, "fmt": "{:.2f}%", "scale_10y": True},
+    {"key": "DXY", "label": "달러 (DXY)", "tickers": ["DX-Y.NYB", "DX=F"], "warn": 104.0, "danger": 106.0, "fmt": "{:.2f}", "scale_10y": False},
+    {"key": "BRENT", "label": "브렌트유", "tickers": ["BZ=F", "CL=F"], "warn": 85.0, "danger": 90.0, "fmt": "${:.2f}", "scale_10y": False},
+]
 
 
 def bs_gamma(S, K, T, r, sigma):
@@ -41,7 +50,7 @@ def get_dte(expiry_str: str) -> int:
     return max((exp_date - now).days, 1)
 
 
-def select_expirations_by_targets(expirations: list, targets: list, max_dte: int = None) -> list:
+def select_expirations_by_targets(expirations: list, targets: list, max_dte: int | None = None) -> list:
     if not expirations:
         return []
     now = datetime.now(timezone.utc).date()
@@ -77,10 +86,113 @@ def select_expirations_by_targets(expirations: list, targets: list, max_dte: int
     return chosen if chosen else [pool[0][0]]
 
 
+def _fetch_one_macro(spec: dict) -> dict:
+    for sym in spec["tickers"]:
+        try:
+            tk = yf.Ticker(sym)
+            hist = tk.history(period="5d")
+            if hist is None or hist.empty:
+                continue
+            closes = hist["Close"].dropna()
+            if closes.empty:
+                continue
+            val = float(closes.iloc[-1])
+            prev = float(closes.iloc[-2]) if len(closes) >= 2 else val
+            if spec["scale_10y"] and val > 20.0:
+                val /= 10.0
+                prev /= 10.0
+            chg = val - prev
+            chg_pct = (chg / prev * 100.0) if prev else 0.0
+            if val >= spec["danger"]:
+                status, level = "🔴 경보", 2
+            elif val >= spec["warn"]:
+                status, level = "🟠 경계", 1
+            else:
+                status, level = "🟢 안정", 0
+            return {
+                "key": spec["key"],
+                "label": spec["label"],
+                "symbol": sym,
+                "ok": True,
+                "val": val,
+                "val_str": spec["fmt"].format(val),
+                "chg": chg,
+                "chg_pct": chg_pct,
+                "warn": spec["warn"],
+                "danger": spec["danger"],
+                "status": status,
+                "level": level,
+            }
+        except Exception:
+            continue
+    return {"key": spec["key"], "label": spec["label"], "ok": False, "status": "⚪ 조회실패", "level": 0}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_macro_alerts() -> list[dict]:
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        return list(ex.map(_fetch_one_macro, MACRO_SPECS))
+
+
+def compute_hv20(closes: pd.Series) -> tuple[float | None, int]:
+    closes = closes.dropna()
+    if len(closes) < 6:
+        return None, 0
+    log_ret = np.log(closes / closes.shift(1)).dropna()
+    window = log_ret.tail(20)
+    if len(window) < 5:
+        return None, 0
+    hv = float(window.std(ddof=1) * math.sqrt(252.0) * 100.0)
+    return hv, len(window)
+
+
+def classify_iv_hv(atm_iv: float, hv20: float | None):
+    if hv20 is None or hv20 <= 0:
+        return "⚪ HV 미산출", None, "상장 기간이 짧거나 거래일이 부족해 HV20을 계산할 수 없습니다."
+    vrp = atm_iv - hv20
+    if vrp <= -5.0:
+        return (
+            "💎 저평가 (헤지 적기)",
+            vrp,
+            f"옵션 IV({atm_iv:.1f}%)가 20일 실현변동성({hv20:.1f}%)보다 {abs(vrp):.1f}%p 저렴합니다. 보호 풋·칼라 헤지 가성비가 높은 구간입니다.",
+        )
+    if vrp >= 5.0:
+        return (
+            "🔥 고평가 (프리미엄 과열)",
+            vrp,
+            f"옵션 IV({atm_iv:.1f}%)가 20일 실현변동성({hv20:.1f}%)보다 +{vrp:.1f}%p 비쌉니다. 이벤트·실적·락업 경계심이 가격에 두껍게 반영돼 있습니다.",
+        )
+    return (
+        "⚖️ 적정 (균형)",
+        vrp,
+        f"옵션 IV({atm_iv:.1f}%)와 20일 실현변동성({hv20:.1f}%)의 차이({vrp:+.1f}%p)가 정상 균형 범위입니다.",
+    )
+
+
+def compute_skew_5pct(spot: float, calls: pd.DataFrame, puts: pd.DataFrame):
+    c_valid = calls[calls["impliedVolatility"] > 0.05]
+    p_valid = puts[puts["impliedVolatility"] > 0.05]
+    if c_valid.empty or p_valid.empty:
+        return None, None, None
+
+    p_tgt = spot * 0.95
+    c_tgt = spot * 1.05
+    p_row = p_valid.iloc[(p_valid["strike"] - p_tgt).abs().argsort()[:1]].iloc[0]
+    c_row = c_valid.iloc[(c_valid["strike"] - c_tgt).abs().argsort()[:1]].iloc[0]
+
+    if abs(p_row["strike"] - p_tgt) / spot > 0.12 or abs(c_row["strike"] - c_tgt) / spot > 0.12:
+        return None, None, None
+
+    p_iv = float(p_row["impliedVolatility"]) * 100.0
+    c_iv = float(c_row["impliedVolatility"]) * 100.0
+    return p_iv - c_iv, p_iv, c_iv
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def get_ticker_meta(symbol: str):
     try:
         tk = yf.Ticker(symbol)
+        hist = tk.history(period="3mo")
         spot = None
         prev_close = None
         try:
@@ -90,20 +202,28 @@ def get_ticker_meta(symbol: str):
         except Exception:
             pass
 
-        if spot is None or prev_close is None:
-            hist = tk.history(period="5d")
-            if hist.empty:
-                return None
-            spot = float(hist["Close"].iloc[-1])
-            prev_close = float(hist["Close"].iloc[-2]) if len(hist) >= 2 else spot
+        hv20, hv_days = (None, 0)
+        if hist is not None and not hist.empty:
+            closes = hist["Close"].dropna()
+            if not closes.empty:
+                hv20, hv_days = compute_hv20(closes)
+                if spot is None:
+                    spot = float(closes.iloc[-1])
+                if prev_close is None:
+                    prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else spot
+
+        if spot is None:
+            return None
 
         expirations = list(tk.options) if tk.options else []
         chg_pct = ((spot - prev_close) / prev_close * 100.0) if prev_close else 0.0
         return {
             "symbol": symbol,
             "spot": float(spot),
-            "prev_close": float(prev_close),
+            "prev_close": float(prev_close) if prev_close else float(spot),
             "chg_pct": float(chg_pct),
+            "hv20": hv20,
+            "hv_days": hv_days,
             "expirations": expirations,
         }
     except Exception:
@@ -233,6 +353,7 @@ def analyze_single_expiry(spot: float, expiry: str, calls: pd.DataFrame, puts: p
     atm_iv = float(np.mean([atm_rows["c_iv"].mean(), atm_rows["p_iv"].mean()]))
     em_dollar = spot * atm_iv * math.sqrt(T)
     em_pct = (em_dollar / spot) * 100.0
+    skew_pt, skew_piv, skew_civ = compute_skew_5pct(spot, calls, puts)
 
     k_arr = near["strike"].values
     coi_arr = near["c_oi"].values
@@ -251,6 +372,9 @@ def analyze_single_expiry(spot: float, expiry: str, calls: pd.DataFrame, puts: p
         "used_expiries": [expiry],
         "dte": dte,
         "atm_iv": atm_iv * 100.0,
+        "skew_pt": skew_pt,
+        "skew_piv": skew_piv,
+        "skew_civ": skew_civ,
         "em_dollar": em_dollar,
         "em_pct": em_pct,
         "em_low": spot - em_dollar,
@@ -317,6 +441,9 @@ def analyze_multi_expiry(symbol: str, spot: float, expirations: tuple, ref_expir
         "ref_expiry": ref_expiry,
         "dte": ref_result["dte"],
         "atm_iv": ref_result["atm_iv"],
+        "skew_pt": ref_result["skew_pt"],
+        "skew_piv": ref_result["skew_piv"],
+        "skew_civ": ref_result["skew_civ"],
         "em_dollar": ref_result["em_dollar"],
         "em_pct": ref_result["em_pct"],
         "em_low": ref_result["em_low"],
@@ -383,6 +510,7 @@ def _scan_one_ticker(symbol: str):
         return {"symbol": symbol, "ok": False}
 
     spot = meta["spot"]
+    hv20 = meta["hv20"]
     ref_exp = pick_default_expiry(meta["expirations"])
     multi = analyze_multi_expiry(
         symbol,
@@ -399,6 +527,7 @@ def _scan_one_ticker(symbol: str):
     zg_gap = ((zg - spot) / spot * 100.0) if zg is not None else None
     cw_gap = (multi["call_wall"] - spot) / spot * 100.0
     regime = classify_regime(spot, multi["call_wall"], zg, multi["net_gex"])
+    iv_badge, vrp, _ = classify_iv_hv(multi["atm_iv"], hv20)
 
     plan = TARGET_PLANS.get(symbol, {})
     t1 = plan.get("t1")
@@ -409,6 +538,7 @@ def _scan_one_ticker(symbol: str):
         "ok": True,
         "spot": spot,
         "chg_pct": meta["chg_pct"],
+        "hv20": hv20,
         "regime": regime,
         "call_wall": multi["call_wall"],
         "cw_gap": cw_gap,
@@ -418,30 +548,52 @@ def _scan_one_ticker(symbol: str):
         "net_gex": multi["net_gex"],
         "oi_pc": multi["oi_pc"],
         "atm_iv": multi["atm_iv"],
+        "iv_badge": iv_badge,
+        "vrp": vrp,
         "ref_expiry": ref_exp,
         "t1": t1,
         "t1_gap": t1_gap,
-        "used_cnt": len(multi["used_expiries"]),
     }
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def scan_core_tickers():
     with ThreadPoolExecutor(max_workers=3) as ex:
-        results = list(ex.map(_scan_one_ticker, CORE_TICKERS))
-    return results
+        return list(ex.map(_scan_one_ticker, CORE_TICKERS))
 
 
 # ==================== 메인 앱 UI ====================
 head_l, head_r = st.columns([4, 1])
-head_l.title("📡 옵션 감마 채널 레이더 v2")
+head_l.title("📡 옵션 감마 채널 레이더 v3")
 if head_r.button("🔄 갱신", use_container_width=True):
     st.cache_data.clear()
     st.rerun()
-st.caption("Yahoo Finance 무료 지연 데이터 · 전 만기 통합 GEX(0–45일) + 만기별 IV·P/C 구조")
+st.caption("거시 4대 경보선 + QQQ 마스터 신호등 + 전 만기 통합 GEX(0–45일) + IV/HV20 평가")
 
-# 1. 최상단 QQQ 마스터 신호등 (9종목 스캔 결과에서 재사용)
-with st.spinner("QQQ 마스터 신호등 및 9종목 통합 감마 스캔 중..."):
+# 1. [신규 4번] 거시 4대 경보선 상단 미니 바
+macro_data = fetch_macro_alerts()
+danger_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 2)
+warn_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 1)
+
+m_cols = st.columns(4)
+for idx, m in enumerate(macro_data):
+    if m.get("ok"):
+        m_cols[idx].metric(
+            f"{m['status'][:2]} {m['label']}",
+            m["val_str"],
+            f"{m['chg_pct']:+.2f}%",
+            delta_color="inverse",
+        )
+    else:
+        m_cols[idx].metric(m["label"], "—", "조회실패")
+
+st.caption(
+    f"거시 경보 기준: VIX ≥20/25 · 10년물 ≥4.8%/5.0% · DXY ≥104/106 · 브렌트 ≥$85/$90  "
+    f"(현재 🔴 경보 {danger_cnt} · 🟠 경계 {warn_cnt})"
+)
+
+# 2. QQQ 마스터 신호등 + 9종목 통합 스캔
+with st.spinner("QQQ 마스터 신호등 및 9종목 통합 감마·변동성 스캔 중..."):
     scan_results = scan_core_tickers()
 
 qqq_row = next((r for r in scan_results if r["symbol"] == "QQQ" and r.get("ok")), None)
@@ -451,13 +603,14 @@ if qqq_row:
     q_zg = qqq_row["zero_gamma"]
     q_pw = qqq_row["put_wall"]
     q_zg_str = f"${q_zg:,.1f} ({qqq_row['zg_gap']:+.1f}%)" if q_zg is not None else "미산출"
+    q_vrp_str = f" · 옵션 {qqq_row['iv_badge']} (IV {qqq_row['atm_iv']:.1f}% / HV {qqq_row['hv20']:.1f}%)" if qqq_row.get("hv20") else ""
 
     if qqq_row["regime"].startswith("🔴"):
-        st.error(f"🚨 **QQQ 마스터 신호등: 네거티브 감마 경고** | 현재가 **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · 감마 플립 **{q_zg_str}** 하향 이탈")
+        st.error(f"🚨 **QQQ 마스터: 네거티브 감마 경고** | **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · ZG **{q_zg_str}** 하향 이탈{q_vrp_str}")
     elif qqq_row["regime"].startswith("🟠"):
-        st.warning(f"🟠 **QQQ 마스터 신호등: 상단 콜월 밀착** | 현재가 **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · Call Wall **${q_cw:,.1f}** · 감마 플립 **{q_zg_str}**")
+        st.warning(f"🟠 **QQQ 마스터: 상단 콜월 밀착** | **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · CW **${q_cw:,.1f}** · ZG **{q_zg_str}**{q_vrp_str}")
     else:
-        st.success(f"🟢 **QQQ 마스터 신호등: 양의 감마 박스권** | 현재가 **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · 채널 **${q_pw:,.1f} – ${q_cw:,.1f}** · 감마 플립 **{q_zg_str}**")
+        st.success(f"🟢 **QQQ 마스터: 양의 감마 박스권** | **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · 채널 **${q_pw:,.1f} – ${q_cw:,.1f}** · ZG **{q_zg_str}**{q_vrp_str}")
 
 tab1, tab2 = st.tabs(["📊 9종목 통합 스캐너", "🔍 종목 정밀 분석 (자유 검색)"])
 
@@ -466,16 +619,19 @@ with tab1:
     valid_rows = [r for r in scan_results if r.get("ok")]
     neg_cnt = sum(1 for r in valid_rows if r["regime"].startswith("🔴"))
     cw_cnt = sum(1 for r in valid_rows if r["regime"].startswith("🟠"))
+    cheap_cnt = sum(1 for r in valid_rows if r["iv_badge"].startswith("💎"))
     t1_near = sum(1 for r in valid_rows if r["t1_gap"] is not None and r["t1_gap"] <= 2.5)
 
     k1, k2, k3 = st.columns(3)
-    k1.metric("스캔 완료", f"{len(valid_rows)} / {len(CORE_TICKERS)}종목", "0–45일 통합 GEX")
-    k2.metric("경고 / 콜월 밀착", f"🔴 {neg_cnt} / 🟠 {cw_cnt}", "네거티브 감마 감시")
-    k3.metric("1차 목표가 근접", f"{t1_near}종목", "현재가 +2.5% 이내")
+    k1.metric("경고 / 콜월 밀착", f"🔴 {neg_cnt} / 🟠 {cw_cnt}", f"총 {len(valid_rows)}종목 스캔")
+    k2.metric("옵션 저평가 (헤지 적기)", f"💎 {cheap_cnt}종목", "IV ≤ HV20 - 5%p")
+    k3.metric("1차 목표가 근접", f"🎯 {t1_near}종목", "현재가 +2.5% 이내")
 
     table_data = []
     for r in valid_rows:
         zg_txt = f"${r['zero_gamma']:,.1f} ({r['zg_gap']:+.1f}%)" if r["zero_gamma"] is not None else "—"
+        hv_txt = f"{r['atm_iv']:.1f}% / {r['hv20']:.1f}%" if r.get("hv20") else f"{r['atm_iv']:.1f}% / —"
+        vrp_short = r["iv_badge"].split(" ")[0] + (f" {r['vrp']:+.1f}p" if r["vrp"] is not None else "")
         if r["t1"] is not None:
             t1_txt = f"${r['t1']:,.1f} ({r['t1_gap']:+.1f}%)"
             if r["t1_gap"] <= 0:
@@ -491,7 +647,8 @@ with tab1:
             "Call Wall": f"${r['call_wall']:,.1f} ({r['cw_gap']:+.1f}%)",
             "Zero Gamma": zg_txt,
             "Put Wall": f"${r['put_wall']:,.1f}",
-            "Net GEX($M)": round(r["net_gex"], 1),
+            "IV / HV20": hv_txt,
+            "옵션 평가": vrp_short,
             "OI P/C": round(r["oi_pc"], 2),
             "1차 목표가": t1_txt,
         })
@@ -499,7 +656,7 @@ with tab1:
     if table_data:
         st.dataframe(pd.DataFrame(table_data), use_container_width=True, hide_index=True)
 
-        # 하방 감마 쿠션(Zero Gamma까지 남은 거리) 비교 차트
+        # 하방 감마 쿠션 비교 차트
         zg_rows = [r for r in valid_rows if r["zg_gap"] is not None]
         if zg_rows:
             zg_df = pd.DataFrame(zg_rows).sort_values("zg_gap", ascending=False)
@@ -518,21 +675,20 @@ with tab1:
             fig_buf.add_hline(y=-5.0, line_dash="dot", line_color="#f59e0b", annotation_text="-5% 경계선")
             fig_buf.update_layout(
                 title="9종목 감마 플립(Zero Gamma)까지 거리 (%) — 0% 위는 네거티브 감마 이탈",
-                height=300,
+                height=290,
                 margin=dict(l=15, r=15, t=45, b=20),
                 yaxis_title="현재가 대비 ZG 괴리 (%)",
                 template="plotly_dark",
             )
             st.plotly_chart(fig_buf, use_container_width=True)
 
-    st.caption("※ 개별 종목의 상세 감마 벽과 만기별 IV·P/C 구조는 위쪽 `🔍 종목 정밀 분석` 탭에서 확인하세요.")
+    st.caption("※ 옵션 평가 범례: 💎 저평가(IV ≤ HV20-5%p, 헤지 유리) · ⚖️ 적정 · 🔥 고평가(IV ≥ HV20+5%p, 과열)")
 
 # ==================== TAB 2: 종목 정밀 분석 (자유 검색) ====================
 with tab2:
     if "selected_ticker" not in st.session_state:
         st.session_state.selected_ticker = "QQQ"
 
-    # 핵심 9종목 빠른 선택 버튼
     b_cols = st.columns(5)
     for idx, t in enumerate(CORE_TICKERS):
         if b_cols[idx % 5].button(
@@ -557,7 +713,7 @@ with tab2:
 
     ticker = typed if typed else st.session_state.selected_ticker
 
-    with st.spinner(f"{ticker} 주가 및 만기 목록 불러오는 중..."):
+    with st.spinner(f"{ticker} 주가·HV20 및 만기 목록 불러오는 중..."):
         meta = get_ticker_meta(ticker)
 
     if not meta:
@@ -566,19 +722,19 @@ with tab2:
 
     spot = meta["spot"]
     chg_pct = meta["chg_pct"]
+    hv20 = meta["hv20"]
     expirations = meta["expirations"]
 
     if not expirations:
         st.warning(f"{ticker}은(는) 야후 파이낸스에서 조회 가능한 옵션 체인이 없습니다.")
         st.stop()
 
-    # 계산 기준 & 기준 만기 선택
     c_top1, c_top2 = st.columns(2)
     c_top1.metric(f"{ticker} 현재가", f"${spot:,.2f}", f"{chg_pct:+.2f}%")
 
     default_exp = pick_default_expiry(expirations)
     default_idx = expirations.index(default_exp) if default_exp in expirations else 0
-    ref_expiry = c_top2.selectbox("기준 만기일 (1σ·Max Pain 기준)", expirations, index=default_idx)
+    ref_expiry = c_top2.selectbox("기준 만기일 (1σ·IV·스큐 기준)", expirations, index=default_idx)
 
     gex_mode = st.radio(
         "감마·옵션 벽 계산 기준",
@@ -586,7 +742,7 @@ with tab2:
         horizontal=True,
     )
 
-    with st.spinner(f"{ticker} 옵션 감마 및 기간 구조 계산 중..."):
+    with st.spinner(f"{ticker} 옵션 감마·HV20·기간 구조 계산 중..."):
         if gex_mode.startswith("전 만기"):
             res = analyze_multi_expiry(
                 ticker, spot, tuple(expirations), ref_expiry, targets=(2, 7, 14, 21, 30, 45), max_dte=45
@@ -620,8 +776,31 @@ with tab2:
 
     m4, m5, m6 = st.columns(3)
     m4.metric(f"1σ 범위 ({ref_expiry}, D-{res['dte']})", f"±{res['em_pct']:.1f}%", f"${res['em_low']:,.1f} – ${res['em_high']:,.1f}")
-    m5.metric("Max Pain / ATM IV", f"${res['max_pain']:,.1f}", f"IV {res['atm_iv']:.1f}%")
-    m6.metric("P/C (OI / 거래량)", f"{res['oi_pc']:.2f} / {res['vol_pc']:.2f}", f"Net GEX {res['net_gex']:+.1f}M")
+    m5.metric("Max Pain / Net GEX", f"${res['max_pain']:,.1f}", f"GEX {res['net_gex']:+.1f}M")
+    m6.metric("P/C (OI / 거래량)", f"{res['oi_pc']:.2f} / {res['vol_pc']:.2f}", f"OI {res['tot_oi']:,}")
+
+    # [신규 5번] HV20 대비 ATM IV 고저평가 배지 & ±5% OTM 스큐 카드
+    iv_badge, vrp, iv_desc = classify_iv_hv(res["atm_iv"], hv20)
+    v1, v2, v3 = st.columns(3)
+    v1.metric("ATM IV (기준 만기)", f"{res['atm_iv']:.1f}%", f"{ref_expiry}")
+    if hv20 is not None:
+        v2.metric(f"HV20 (실현변동성)", f"{hv20:.1f}%", f"VRP {vrp:+.1f}%p")
+    else:
+        v2.metric("HV20 (실현변동성)", "—", "데이터 부족")
+
+    if res.get("skew_pt") is not None:
+        sk = res["skew_pt"]
+        sk_tag = "🛡️ 풋 우위(방어)" if sk >= 3.0 else ("🚀 콜 우위(추격)" if sk <= -3.0 else "⚖️ 스큐 중립")
+        v3.metric("±5% OTM 스큐 (P–C)", f"{sk:+.1f}%p", sk_tag)
+    else:
+        v3.metric("±5% OTM 스큐", "—", "휴장/유동성 부족")
+
+    if iv_badge.startswith("💎"):
+        st.success(f"**옵션 가격 평가: {iv_badge}** — {iv_desc}")
+    elif iv_badge.startswith("🔥"):
+        st.warning(f"**옵션 가격 평가: {iv_badge}** — {iv_desc}")
+    else:
+        st.info(f"**옵션 가격 평가: {iv_badge}** — {iv_desc}")
 
     # 감마 레짐 배너
     regime_badge = classify_regime(spot, res["call_wall"], res["zero_gamma"], res["net_gex"])
@@ -675,7 +854,7 @@ with tab2:
     )
     st.plotly_chart(fig_map, use_container_width=True)
 
-    # 차트 2 (신규 3번): 행사가별 Net GEX 감마 프로파일 차트
+    # 차트 2: 행사가별 Net GEX 감마 프로파일
     view_df = res["near_df"]
     view_df = view_df[(view_df["strike"] >= spot * 0.80) & (view_df["strike"] <= spot * 1.20)]
 
@@ -716,11 +895,10 @@ with tab2:
     )
     st.plotly_chart(fig_oi, use_container_width=True)
 
-    # 차트 4 & 5 (신규 2번): 만기별 IV 기간 구조 & P/C 비율 비교
+    # 차트 4 & 5: 만기별 IV 기간 구조 (HV20 기준선 오버레이) & P/C 비교
     if not term_df.empty and len(term_df) >= 2:
         st.subheader("📈 만기별 IV 기간 구조 & P/C 비교")
 
-        # 실적·이벤트 IV 점프 자동 감지
         iv_diffs = term_df["ATM IV(%)"].diff()
         if iv_diffs.max() >= 6.0:
             jump_idx = int(iv_diffs.idxmax())
@@ -734,15 +912,24 @@ with tab2:
             x=term_df["만기일"],
             y=term_df["ATM IV(%)"],
             mode="lines+markers+text",
+            name="ATM IV (%)",
             text=[f"{v:.1f}%" for v in term_df["ATM IV(%)"]],
             textposition="top center",
             line=dict(color="#38bdf8", width=3),
             marker=dict(size=9, color="#f8fafc", line=dict(width=2, color="#38bdf8")),
         ))
+        if hv20 is not None:
+            fig_iv.add_hline(
+                y=hv20,
+                line_dash="dash",
+                line_color="#f59e0b",
+                annotation_text=f"HV20 ({hv20:.1f}%)",
+                annotation_position="bottom right",
+            )
         fig_iv.update_layout(
-            title=f"{ticker} 만기별 ATM IV (%) 기간 구조",
-            height=260, margin=dict(l=12, r=12, t=45, b=20),
-            xaxis_title="만기일", yaxis_title="ATM IV (%)",
+            title=f"{ticker} 만기별 ATM IV (%) vs HV20 기준선",
+            height=270, margin=dict(l=12, r=12, t=45, b=20),
+            xaxis_title="만기일", yaxis_title="변동성 (%)",
             template="plotly_dark",
         )
         st.plotly_chart(fig_iv, use_container_width=True)
