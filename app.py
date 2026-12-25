@@ -3,9 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hmac
 import html
+import io
 import math
 import re
 import time
+import urllib.request
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -13,7 +15,7 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="미국주식 쉬운 가격 지도 v6.3",
+    page_title="미국주식 쉬운 가격 지도 v6.4",
     page_icon="🗺️",
     layout="centered",
 )
@@ -23,7 +25,7 @@ BASELINE_DATE = "2026-12-24"
 BASELINE_EXPIRE_DAYS = 5
 CALENDAR_UPDATED = "2026-12-25"
 LOW_LIQ_OI_THRESHOLD = 5000
-CORE_TICKERS = ["QQQ", "GOOGL", "ANT", "SPCX", "PLTR", "ANET", "NVDA", "AMZN", "META"]
+DEFAULT_TICKERS = ["QQQ", "GOOGL", "ANT", "SPCX", "PLTR", "ANET", "NVDA", "AMZN", "META"]
 
 # 야후 옵션 일시 지연 또는 초기 빠른 로딩용 검증 기준값 (2026-12-24 마감 기준)
 BASELINE_CHANNELS = {
@@ -45,12 +47,23 @@ MACRO_SPECS = [
     {"key": "BRENT", "label": "국제유가(브렌트)", "tickers": ["BZ=F", "CL=F"], "warn": 85.0, "danger": 90.0, "fmt": "${:.1f}", "scale_10y": False, "rule": "$85 경계 / $90 위험"},
 ]
 
+FRED_CREDIT_SPECS = [
+    {"key": "HY_OAS", "series": "BAMLH0A0HYM2", "label": "하이일드 스프레드(HY)", "warn": 350.0, "danger": 450.0, "rule": "350bp 경계 / 450bp 위험"},
+    {"key": "CCC_OAS", "series": "BAMLH0A3HYC", "label": "저신용 스프레드(CCC)", "warn": 1200.0, "danger": 1500.0, "rule": "1,200bp 경계 / 1,500bp 위험"},
+]
+
 INDEX_SPECS = [
     {"key": "SPX", "label": "S&P 500", "tickers": ["^GSPC", "SPY"], "fmt": "{:,.2f}"},
     {"key": "NDX", "label": "나스닥", "tickers": ["^IXIC", "QQQ"], "fmt": "{:,.2f}"},
     {"key": "DJI", "label": "다우존스", "tickers": ["^DJI", "DIA"], "fmt": "{:,.2f}"},
     {"key": "RUT", "label": "러셀2000", "tickers": ["^RUT", "IWM"], "fmt": "{:,.2f}"},
     {"key": "SOX", "label": "반도체(SOX)", "tickers": ["^SOX", "SOXX"], "fmt": "{:,.2f}"},
+]
+
+KR_MARKET_SPECS = [
+    {"key": "USDKRW", "label": "원/달러 환율", "tickers": ["KRW=X"], "fmt": "{:,.1f}원"},
+    {"key": "KOSPI", "label": "코스피", "tickers": ["^KS11"], "fmt": "{:,.2f}"},
+    {"key": "KOSDAQ", "label": "코스닥", "tickers": ["^KQ11"], "fmt": "{:,.2f}"},
 ]
 
 SECTOR_ETFS = {
@@ -104,7 +117,47 @@ UNDATED_EVENTS = [
 ]
 
 
-# ==================== 비공개 개인 목표가 (Secrets + 비밀번호, 공용 API만 사용) ====================
+# ==================== 커스텀 워치리스트 URL 북마크 (st.query_params) ====================
+def parse_ticker_list(raw_str: str) -> list[str]:
+    tokens = re.split(r"[\s,;]+", raw_str.strip().upper())
+    clean = []
+    for tok in tokens:
+        t = re.sub(r"[^A-Z0-9.\-]", "", tok)
+        if t and len(t) <= 10 and t not in clean:
+            clean.append(t)
+    return clean[:15]
+
+
+def get_active_watchlist() -> list[str]:
+    """URL 파라미터(?tickers=TSLA,AAPL,...)가 있으면 사용자 지정 종목으로 초기화"""
+    if "watchlist" not in st.session_state:
+        qp_val = ""
+        try:
+            raw_qp = st.query_params.get("tickers", "")
+            qp_val = raw_qp[0] if isinstance(raw_qp, list) else str(raw_qp)
+        except Exception:
+            qp_val = ""
+        parsed = parse_ticker_list(qp_val)
+        st.session_state.watchlist = parsed if parsed else list(DEFAULT_TICKERS)
+    return list(st.session_state.watchlist)
+
+
+def update_watchlist(new_tickers: list[str]):
+    if not new_tickers:
+        new_tickers = list(DEFAULT_TICKERS)
+    st.session_state.watchlist = new_tickers
+    st.session_state.pop("_core_scan_cache", None)
+    try:
+        if new_tickers == DEFAULT_TICKERS:
+            if "tickers" in st.query_params:
+                del st.query_params["tickers"]
+        else:
+            st.query_params["tickers"] = ",".join(new_tickers)
+    except Exception:
+        pass
+
+
+# ==================== 비공개 개인 목표가 (Secrets + 비밀번호) ====================
 def load_private_plans() -> tuple[dict, str]:
     try:
         if "target_plans" not in st.secrets:
@@ -139,6 +192,109 @@ def private_plan_for(ticker: str) -> dict | None:
         st.session_state.plan_unlocked = False
         st.rerun()
     return plans.get(ticker) if show_it else None
+
+
+# ==================== 구글 시트 CSV 일정 연동 ====================
+@st.cache_data(ttl=900, show_spinner=False)
+def load_calendar_events() -> tuple[list[dict], list[dict], str]:
+    """Secrets에 calendar_csv_url(또는 CALENDAR_CSV_URL)이 있으면 구글 시트 CSV 자동 로드"""
+    csv_url = ""
+    try:
+        csv_url = str(st.secrets.get("calendar_csv_url") or st.secrets.get("CALENDAR_CSV_URL") or "").strip()
+    except Exception:
+        csv_url = ""
+
+    if csv_url:
+        try:
+            req = urllib.request.Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                raw_csv = resp.read().decode("utf-8-sig")
+            df = pd.read_csv(io.StringIO(raw_csv))
+            required = {"date", "cat", "imp", "title", "tickers", "check"}
+            if required.issubset(set(df.columns)):
+                dated_out, undated_out = [], []
+                for _, row in df.dropna(subset=["title"]).iterrows():
+                    raw_d = "" if pd.isna(row.get("date")) else str(row["date"]).strip()
+                    item = {
+                        "cat": str(row.get("cat", "정책·이슈")).strip(),
+                        "imp": str(row.get("imp", "🟠 상")).strip(),
+                        "title": str(row["title"]).strip(),
+                        "tickers": str(row.get("tickers", "전 종목")).strip(),
+                        "check": str(row.get("check", "")).strip(),
+                        "source": str(row.get("source", "Google Sheet")).strip() if pd.notna(row.get("source")) else "Google Sheet",
+                        "url": str(row.get("url", "")).strip() if pd.notna(row.get("url")) else "",
+                    }
+                    if not raw_d or raw_d in ("미정", "날짜 미정", "TBD"):
+                        undated_out.append(item)
+                    else:
+                        d_str = raw_d[:10]
+                        datetime.strptime(d_str, "%Y-%m-%d")
+                        dated_out.append({**item, "date": d_str})
+                if dated_out or undated_out:
+                    return dated_out, undated_out, "구글 시트 실시간 연동"
+        except Exception:
+            pass
+    return EVENT_CALENDAR, UNDATED_EVENTS, f"내장 일정표 (마지막 갱신: {CALENDAR_UPDATED})"
+
+
+# ==================== FRED 공식 신용 스프레드 (무료 · API 키 불필요) ====================
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_fred_credit_spreads() -> list[dict]:
+    """FRED 공개 CSV에서 HY OAS · CCC OAS 자동 수집 (1시간 캐시, 타임아웃 5초)"""
+    out = []
+    for spec in FRED_CREDIT_SPECS:
+        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={spec['series']}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                text = resp.read().decode("utf-8")
+            lines = [ln.strip() for ln in text.splitlines()[1:] if ln.strip()]
+            valid = []
+            for ln in lines[-30:]:
+                parts = ln.split(",")
+                if len(parts) >= 2 and parts[1] not in ("", "."):
+                    valid.append((parts[0], float(parts[1])))
+            if not valid:
+                raise ValueError("empty")
+            last_date, raw_val = valid[-1]
+            prev_raw = valid[-2][1] if len(valid) >= 2 else raw_val
+            # FRED OAS는 % 단위(예: 3.85 = 385bp)이므로 100배 환산
+            bp_val = raw_val * 100.0 if raw_val < 50.0 else raw_val
+            bp_prev = prev_raw * 100.0 if prev_raw < 50.0 else prev_raw
+            bp_diff = bp_val - bp_prev
+
+            if bp_val >= spec["danger"]:
+                status, level = "🔴 위험", 2
+            elif bp_val >= spec["warn"]:
+                status, level = "🟠 경계", 1
+            else:
+                status, level = "🟢 안정", 0
+
+            out.append({
+                "key": spec["key"],
+                "label": spec["label"],
+                "ok": True,
+                "val": bp_val,
+                "val_str": f"{bp_val:,.0f}bp",
+                "chg_str": f"{bp_diff:+.0f}bp",
+                "chg_pct": bp_diff,
+                "status": status,
+                "level": level,
+                "rule": spec["rule"],
+                "last_date": last_date,
+                "is_fred": True,
+            })
+        except Exception:
+            out.append({
+                "key": spec["key"],
+                "label": spec["label"],
+                "ok": False,
+                "status": "⚪ 확인 못함",
+                "level": 0,
+                "rule": spec["rule"],
+                "is_fred": True,
+            })
+    return out
 
 
 # ==================== 공용 스타일 ====================
@@ -195,6 +351,10 @@ def inject_custom_css():
         .stock-grid {
             display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 6px 10px; font-size: 12.5px; color: #cbd5e1;
+        }
+        .stock-grid-3 {
+            display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px 8px; font-size: 12px; color: #cbd5e1;
         }
         .stock-cell {
             background: #1e293b; border-radius: 8px; padding: 6px 8px;
@@ -266,7 +426,7 @@ def md_bold_to_html(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
 
 
-# ==================== 안전한 1회 일괄 가격·이평선 조회 ====================
+# ==================== 안전한 1회 일괄 가격·고가·이평선 조회 ====================
 def _extract_col_series(raw_df: pd.DataFrame, sym: str, col_name: str = "Close") -> pd.Series:
     if raw_df is None or raw_df.empty:
         return pd.Series(dtype=float)
@@ -299,14 +459,15 @@ def compute_hv20(closes: pd.Series) -> float | None:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def fetch_all_market_prices() -> dict:
-    """9종목 + 거시 4종 + 5대 지수 + 11개 섹터 ETF를 1회 배치 요청(1년치)으로 안전 수집"""
+def fetch_all_market_prices(watch_tuple: tuple[str, ...]) -> dict:
+    """관심 종목 + QQQ + 거시 4종 + 미국 5대 지수 + 환율/국내 3종 + 11개 섹터 ETF를 1회 배치로 수집"""
     symbols = list(dict.fromkeys(
-        CORE_TICKERS
+        ["QQQ"]
+        + list(watch_tuple)
         + [t for s in MACRO_SPECS for t in s["tickers"]]
         + [t for s in INDEX_SPECS for t in s["tickers"]]
+        + [t for s in KR_MARKET_SPECS for t in s["tickers"]]
         + list(SECTOR_ETFS.keys())
-        + ["HYG"]
     ))
     out = {}
     fetched_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
@@ -394,15 +555,16 @@ def parse_macro_from_batch(price_map: dict) -> list[dict]:
         res.append({
             "key": spec["key"], "label": label_with_substitute(spec, used_sym), "ok": True,
             "val": val, "val_str": spec["fmt"].format(val),
+            "chg_str": f"{chg_pct:+.1f}%",
             "chg_pct": chg_pct, "status": status, "level": level,
             "rule": spec["rule"], "over5_streak": found.get("over5_streak", 0),
         })
     return res
 
 
-def parse_indices_from_batch(price_map: dict) -> list[dict]:
+def parse_specs_from_batch(price_map: dict, specs: list[dict]) -> list[dict]:
     res = []
-    for spec in INDEX_SPECS:
+    for spec in specs:
         found, used_sym = None, None
         for sym in spec["tickers"]:
             if sym in price_map and isinstance(price_map[sym], dict) and "spot" in price_map[sym]:
@@ -431,7 +593,6 @@ def parse_sectors_from_batch(price_map: dict) -> list[dict]:
 
 
 def trend_position(p: dict | None) -> tuple[str, str]:
-    """50·200일선 추세와 상장 초기(20일선만 존재) 종목을 정확히 분리"""
     if not p or "spot" not in p:
         return "⚪ 확인 못함", "unknown"
     sp, s50, s200, s20 = p["spot"], p.get("sma50"), p.get("sma200"), p.get("sma20")
@@ -460,21 +621,31 @@ def trend_short_tag(code: str) -> str:
     }.get(code, "⚪ 확인 못함")
 
 
-# ==================== 직관적 상태 판정 (채널 폭 비례 '천장 근처' + 모순 제거) ====================
-def _near_ceiling_threshold(floor: float, ceil: float) -> float:
-    """QQQ처럼 바닥–천장 폭이 좁은 종목($670–$680)에서도 중앙이 '안정 구간'으로 나오게 조정"""
+# ==================== 6단계 상태 판정 (바닥 이탈 우선 + 2거래일 돌파 안착) ====================
+def _near_ceiling_threshold(floor: float, ceil: float, atm_iv: float = 30.0) -> float:
+    """종목별 변동성(1일 예상변동폭)과 채널 폭을 함께 반영해 천장 근접선을 설정"""
     span = max(ceil - floor, 0.0)
-    margin = min(ceil * 0.015, max(ceil * 0.004, span * 0.30))
+    daily_em_ratio = ((atm_iv / math.sqrt(252.0)) * 0.8 / 100.0) if (atm_iv and atm_iv > 0) else 0.015
+    vol_margin = ceil * max(0.008, min(0.025, daily_em_ratio))
+    margin = min(vol_margin, max(ceil * 0.004, span * 0.30))
     return ceil - margin
 
 
-def status_label(spot: float, floor: float, ceil: float, alert_line: float | None, net_gex: float) -> str:
+def status_label(
+    spot: float,
+    floor: float,
+    ceil: float,
+    alert_line: float | None,
+    net_gex: float,
+    prev_close: float | None = None,
+    atm_iv: float = 30.0,
+) -> str:
     """
-    6단계 상태 판정 (위험한 상태를 먼저 검사):
+    6단계 판정 (위험 우선):
     1) 현재가 < 단기 바닥 -> 🔴 단기 바닥 이탈
     2) 현재가 < 하락 주의선 -> 🔴 흔들림 주의
-    3) 현재가 > 천장 × 1.015 (+1.5% 초과) -> 🚀 천장 돌파 안착
-    4) 천장 < 현재가 <= 천장 × 1.015 -> ⚡ 천장 소폭 돌파
+    3) 현재가 > 천장 & 전일 종가 > 천장 (2거래일 연속 돌파) -> 🚀 천장 돌파 안착
+    4) 현재가 > 천장 (당일 돌파 · 아직 2거래일 미확정) -> ⚡ 천장 돌파 시도
     5) 천장 근접선 <= 현재가 <= 천장 -> 🟠 천장 근처
     6) 그 외 -> 🟢 안정 구간
     """
@@ -484,11 +655,11 @@ def status_label(spot: float, floor: float, ceil: float, alert_line: float | Non
         return "🔴 흔들림 주의"
     if alert_line is None and net_gex < 0:
         return "🔴 흔들림 주의"
-    if spot > ceil * 1.015:
-        return "🚀 천장 돌파 안착"
     if spot > ceil:
-        return "⚡ 천장 소폭 돌파"
-    if spot >= _near_ceiling_threshold(floor, ceil):
+        if prev_close is not None and prev_close > ceil:
+            return "🚀 천장 돌파 안착"
+        return "⚡ 천장 돌파 시도"
+    if spot >= _near_ceiling_threshold(floor, ceil, atm_iv):
         return "🟠 천장 근처"
     return "🟢 안정 구간"
 
@@ -498,7 +669,15 @@ def status_of(spot: float, short_r: dict, alert_line: float | None) -> str:
         return "⚪ 시세 확인 못함"
     if short_r.get("opt_state") == "hv_fallback":
         return "📊 변동성 추정 (옵션 지연)"
-    return status_label(spot, short_r["floor"], short_r["ceil"], alert_line, short_r["net_gex"])
+    return status_label(
+        spot,
+        short_r["floor"],
+        short_r["ceil"],
+        alert_line,
+        short_r["net_gex"],
+        prev_close=short_r.get("prev_close"),
+        atm_iv=short_r.get("atm_iv", 30.0),
+    )
 
 
 def fmt_chg(chg_pct: float | None, digits: int = 2) -> str:
@@ -512,7 +691,7 @@ def option_source_text(r: dict) -> str:
     if state == "prev":
         return f"이전 스캔값 ({r.get('scan_time', '')})"
     if state == "hv_fallback":
-        return "HV20 변동성 기반 임시 추정 (옵션 체인 지연)"
+        return "HV20 변동성 기반 임시 추정 (옵션 미수신)"
     return f"{BASELINE_DATE} 저장값"
 
 
@@ -565,7 +744,7 @@ def check_target_hit(plan: dict | None, spot: float, day_high: float | None) -> 
     return ""
 
 
-# ==================== 옵션 계산 엔진 (실패는 캐시하지 않음!) ====================
+# ==================== 옵션 계산 엔진 (실패는 캐시하지 않음) ====================
 def bs_gamma(S, K, T, r, sigma):
     sigma = np.maximum(sigma, 1e-4)
     T = max(float(T), 1.0 / 365.0)
@@ -633,11 +812,6 @@ def _ttl_cache_set(bucket: str, key: str, val):
 
 
 def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, force: bool = False):
-    """
-    실패(None)는 절대 캐시하지 않음!
-    주가 조회: 배치 캐시 -> yf.download(단일) -> tk.history -> fast_info 순으로 다중 폴백.
-    옵션 만기 조회 실패 사유(rate_limit / no_options)도 함께 반환.
-    """
     cache_key = symbol.upper()
     if not force:
         hit = _ttl_cache_get("_ticker_meta_cache", cache_key, ttl_sec=300)
@@ -662,7 +836,6 @@ def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, forc
 
     tk = yf.Ticker(symbol)
 
-    # 1) 배치에 없는 검색 종목이면 yf.download 단일 호출 우선 (야후 차단에 history보다 강함)
     if spot is None:
         try:
             df_dl = yf.download(symbol, period="1y", interval="1d", auto_adjust=False, progress=False, threads=False)
@@ -683,7 +856,6 @@ def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, forc
             if _is_rate_limit_err(e):
                 err_reason = "rate_limit"
 
-    # 2) 폴백: tk.history
     if spot is None:
         try:
             hist = tk.history(period="3mo")
@@ -704,7 +876,6 @@ def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, forc
             if _is_rate_limit_err(e):
                 err_reason = "rate_limit"
 
-    # 3) 최후 폴백: fast_info
     if spot is None:
         try:
             fi = tk.fast_info
@@ -722,9 +893,7 @@ def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, forc
     if spot is None:
         return {"ok": False, "err_reason": err_reason or "not_found"}
 
-    # 옵션 만기 목록 조회 (일시 지연 시 1회 짧은 재시도)
-    expirations = []
-    opt_err = ""
+    expirations, opt_err = [], ""
     for attempt in range(2):
         try:
             exps = tk.options
@@ -732,10 +901,7 @@ def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, forc
                 expirations = list(exps)
                 break
         except Exception as e:
-            if _is_rate_limit_err(e):
-                opt_err = "rate_limit"
-            else:
-                opt_err = "opt_error"
+            opt_err = "rate_limit" if _is_rate_limit_err(e) else "opt_error"
             if attempt == 0:
                 time.sleep(0.5)
 
@@ -761,7 +927,6 @@ def fetch_single_ticker_meta(symbol: str, cached_price: dict | None = None, forc
 
 
 def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, force: bool = False):
-    """성공 결과만 세션 캐시(10분) — 실패(None)는 캐시하지 않아 막혔던 티커도 바로 재조회 가능"""
     ckey = f"{symbol}|{expiry}|{'W' if wide else 'N'}"
     if not force:
         hit = _ttl_cache_get("_opt_horizon_cache", ckey, ttl_sec=600)
@@ -907,8 +1072,7 @@ def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, f
         return None
 
 
-def make_hv_fallback_pair(spot: float, hv20: float | None):
-    """외부 종목 검색 시 주가는 받아왔지만 옵션 체인이 일시 차단/미상장일 때 HV20 기반 참고 범위 생성"""
+def make_hv_fallback_pair(spot: float, hv20: float | None, prev_close: float | None = None, day_high: float | None = None):
     vol = (hv20 / 100.0) if (hv20 and hv20 > 5.0) else 0.35
     em_s = spot * vol * math.sqrt(7.0 / 365.0)
     em_l = spot * vol * math.sqrt(30.0 / 365.0)
@@ -918,6 +1082,8 @@ def make_hv_fallback_pair(spot: float, hv20: float | None):
         "source": "HV20 변동성 기반 임시 추정 (옵션 체인 미수신)",
         "opt_state": "hv_fallback",
         "price_live": True,
+        "prev_close": prev_close,
+        "day_high": day_high if day_high is not None else spot,
         "low_liquidity": False,
         "tot_oi": 0,
         "atm_iv": vol * 100.0,
@@ -934,10 +1100,10 @@ def make_hv_fallback_pair(spot: float, hv20: float | None):
 
 
 def make_fallback_pair(symbol: str, live_price: dict | None, last_good: tuple | None = None):
-    b = BASELINE_CHANNELS[symbol]
     price_live = bool(live_price and "spot" in live_price)
     chg_pct = live_price["chg_pct"] if price_live else None
-    day_high = live_price.get("day_high", live_price["spot"]) if price_live else b["spot"]
+    prev_close = live_price.get("prev") if price_live else None
+    day_high = live_price.get("day_high", live_price["spot"]) if price_live else None
     hv20 = live_price["hv20"] if price_live else None
 
     if last_good:
@@ -950,8 +1116,11 @@ def make_fallback_pair(symbol: str, live_price: dict | None, last_good: tuple | 
             r["em_low"] = spot * (1 - r["em_pct"] / 100)
             r["em_high"] = spot * (1 + r["em_pct"] / 100)
         price_note = f"이전 조회값 ({prev_short.get('scan_time', '')})"
-    else:
+    elif symbol in BASELINE_CHANNELS:
+        b = BASELINE_CHANNELS[symbol]
         spot = live_price["spot"] if price_live else b["spot"]
+        if day_high is None:
+            day_high = b["spot"]
         tot_oi = int(b.get("tot_oi", 10000))
         low_liq = tot_oi < LOW_LIQ_OI_THRESHOLD
         short_r = {
@@ -975,24 +1144,32 @@ def make_fallback_pair(symbol: str, live_price: dict | None, last_good: tuple | 
             "near_df": pd.DataFrame(),
         }
         price_note = f"{BASELINE_DATE} 저장값"
+    else:
+        if price_live:
+            spot = live_price["spot"]
+            short_r, long_r = make_hv_fallback_pair(spot, hv20, prev_close=prev_close, day_high=day_high)
+            return spot, chg_pct, hv20, short_r, long_r
+        return None, None, None, None, None
 
     for r in (short_r, long_r):
         r["price_live"] = price_live
         r["price_note"] = price_note
-        r["day_high"] = day_high
+        r["prev_close"] = prev_close
+        r["day_high"] = day_high if day_high is not None else spot
     return spot, chg_pct, hv20, short_r, long_r
 
 
-def run_9stock_option_scan_safe(price_map: dict, force: bool = False):
-    """15분 세션 캐시 — 5분 주가 갱신으로 캐시가 깨지지 않도록 분리"""
+def run_watchlist_option_scan_safe(tickers: list[str], price_map: dict, force: bool = False):
+    """15분 세션 캐시 — 5분 주가 갱신으로 깨지지 않도록 분리"""
     now_ts = time.time()
+    t_key = tuple(tickers)
     cached = st.session_state.get("_core_scan_cache")
-    if not force and cached and (now_ts - cached["ts"]) < 900:
+    if not force and cached and cached.get("t_key") == t_key and (now_ts - cached["ts"]) < 900:
         return cached["results"], cached["scanned_time"]
 
     results = {}
     scanned_time = datetime.now(KST).strftime("%m/%d %H:%M KST")
-    for sym in CORE_TICKERS:
+    for sym in tickers:
         p = price_map.get(sym)
         meta = fetch_single_ticker_meta(sym, p, force=force)
         if not meta.get("ok") or not meta.get("expirations"):
@@ -1001,38 +1178,44 @@ def run_9stock_option_scan_safe(price_map: dict, force: bool = False):
         sr = analyze_horizon(sym, meta["spot"], s_exp, wide=False, force=force)
         lr = analyze_horizon(sym, meta["spot"], l_exp, wide=True, force=force) if l_exp != s_exp else sr
         if sr and lr:
-            stamp = {"scan_time": scanned_time, "price_live": True, "day_high": meta["day_high"]}
+            stamp = {"scan_time": scanned_time, "price_live": True, "prev_close": meta["prev"], "day_high": meta["day_high"]}
             results[sym] = (meta["spot"], meta["chg_pct"], meta["hv20"], {**sr, **stamp}, {**lr, **stamp})
             time.sleep(0.25)
 
-    st.session_state["_core_scan_cache"] = {"ts": now_ts, "results": results, "scanned_time": scanned_time}
+    st.session_state["_core_scan_cache"] = {"ts": now_ts, "t_key": t_key, "results": results, "scanned_time": scanned_time}
     return results, scanned_time
 
 
-def build_core_data(price_map: dict, force_scan: bool = False) -> tuple[dict, str]:
+def build_watchlist_data(tickers: list[str], price_map: dict, force_scan: bool = False) -> tuple[dict, str]:
+    scan_targets = list(dict.fromkeys(["QQQ"] + list(tickers)))
     last_good = st.session_state.last_good_options
     fresh, scanned_time = {}, ""
     if st.session_state.live_scan_done:
-        if force_scan or not st.session_state.get("_core_scan_cache") or (time.time() - st.session_state["_core_scan_cache"]["ts"]) >= 900:
-            with st.spinner("야후에서 9종목 최신 옵션을 순차 스캔 중입니다 (약 8초)..."):
-                fresh, scanned_time = run_9stock_option_scan_safe(price_map, force=force_scan)
+        cached = st.session_state.get("_core_scan_cache")
+        need_run = force_scan or not cached or cached.get("t_key") != tuple(scan_targets) or (time.time() - cached["ts"]) >= 900
+        if need_run:
+            with st.spinner(f"야후에서 {len(scan_targets)}종목 최신 옵션을 순차 스캔 중입니다..."):
+                fresh, scanned_time = run_watchlist_option_scan_safe(scan_targets, price_map, force=force_scan)
         else:
-            fresh, scanned_time = run_9stock_option_scan_safe(price_map, force=False)
+            fresh, scanned_time = run_watchlist_option_scan_safe(scan_targets, price_map, force=False)
         for sym, row in fresh.items():
             last_good[sym] = (row[0], row[3], row[4])
 
-    core = {}
-    for sym in CORE_TICKERS:
+    out = {}
+    for sym in scan_targets:
         if sym in fresh:
             f_sp, f_cg, f_hv, f_sr, f_lr = fresh[sym]
             lp = price_map.get(sym)
             if isinstance(lp, dict) and "spot" in lp:
-                core[sym] = (lp["spot"], lp["chg_pct"], lp.get("hv20", f_hv), {**f_sr, "day_high": lp.get("day_high", lp["spot"])}, {**f_lr, "day_high": lp.get("day_high", lp["spot"])})
+                extra = {"prev_close": lp.get("prev"), "day_high": lp.get("day_high", lp["spot"])}
+                out[sym] = (lp["spot"], lp["chg_pct"], lp.get("hv20", f_hv), {**f_sr, **extra}, {**f_lr, **extra})
             else:
-                core[sym] = fresh[sym]
+                out[sym] = fresh[sym]
         else:
-            core[sym] = make_fallback_pair(sym, price_map.get(sym), last_good.get(sym))
-    return core, scanned_time
+            pair = make_fallback_pair(sym, price_map.get(sym), last_good.get(sym))
+            if pair[0] is not None:
+                out[sym] = pair
+    return out, scanned_time
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -1060,7 +1243,7 @@ def fetch_ticker_news(symbol: str, limit: int = 5) -> list[dict]:
         return []
 
 
-# ==================== 순수 HTML/CSS 이중 가격 지도 (용어 분리: 바닥–천장 vs 예상 변동폭) ====================
+# ==================== 순수 HTML/CSS 이중 가격 지도 ====================
 def _pct_pos(val: float, lo: float, hi: float) -> float:
     if hi <= lo:
         return 50.0
@@ -1154,14 +1337,17 @@ def render_dual_channel_html(symbol: str, spot: float, short_r: dict, long_r: di
 def generate_daily_analysis(
     indices: list[dict],
     macros: list[dict],
+    credits: list[dict],
     sectors: list[dict],
     core_data: dict,
+    watch_tickers: list[str],
     price_map: dict,
     cal_rows: list[dict],
     user_headline: str = "",
 ) -> dict:
     idx_map = {x["key"]: x for x in indices if x.get("ok")}
     mac_map = {m["key"]: m for m in macros if m.get("ok")}
+    crd_map = {c["key"]: c for c in credits if c.get("ok")}
 
     ev_by_date: dict[str, list[str]] = {}
     for c in cal_rows:
@@ -1173,8 +1359,8 @@ def generate_daily_analysis(
     missing += [spec["label"] for spec in MACRO_SPECS if spec["key"] not in mac_map]
     if len(sectors) < len(SECTOR_ETFS):
         missing.append(f"섹터 {len(SECTOR_ETFS) - len(sectors)}개")
-    missing += [sym for sym in CORE_TICKERS if not core_data[sym][3].get("price_live", True)]
-    if "SPX" not in idx_map or not core_data["QQQ"][3].get("price_live", True):
+    missing += [sym for sym in watch_tickers if sym not in core_data or not core_data[sym][3].get("price_live", True)]
+    if "SPX" not in idx_map or "QQQ" not in core_data or not core_data["QQQ"][3].get("price_live", True):
         return {"ok": False, "missing": missing, "next_events": next_ev_str}
 
     spx = idx_map["SPX"]
@@ -1182,6 +1368,8 @@ def generate_daily_analysis(
     us10y = mac_map.get("US10Y")
     vix = mac_map.get("VIX")
     brent = mac_map.get("BRENT")
+    hy = crd_map.get("HY_OAS")
+    ccc = crd_map.get("CCC_OAS")
 
     q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
     q_al = q_s["alert_line"] or q_l["alert_line"]
@@ -1231,6 +1419,14 @@ def generate_daily_analysis(
         streak_txt = f" ({us10y['over5_streak']}거래일 연속 5%↑)" if us10y.get("over5_streak", 0) >= 2 else ""
         divergences.append(f"공포지수(VIX {vix['val']:.1f})는 차분하지만 미국 10년 금리가 {us10y['val']:.2f}%{streak_txt}로 높아 부담 지속")
 
+    if (hy and hy["level"] >= 1) or (ccc and ccc["level"] >= 1):
+        c_parts = []
+        if hy and hy["level"] >= 1:
+            c_parts.append(f"HY OAS {hy['val_str']}({hy['status']})")
+        if ccc and ccc["level"] >= 1:
+            c_parts.append(f"CCC OAS {ccc['val_str']}({ccc['status']})")
+        divergences.append(f"신용 스프레드 경계 구간: {', '.join(c_parts)}")
+
     if q_l["oi_pc"] >= 1.15 and q_chg > 0:
         divergences.append(f"QQQ 주가는 올랐지만 중장기 옵션 풋 비중(P/C {q_l['oi_pc']:.2f})은 여전히 높은 상태")
 
@@ -1267,7 +1463,7 @@ def generate_daily_analysis(
             one_liner = f"{news_prefix}{breadth_txt}{spx_note}했으나, 미국 10년 금리({us10y['val']:.2f}%) 부담과 천장 저항이 남아 있습니다. 추격 매수보다 저항선 분할 대응이 유리한 구간입니다."
     elif sox and spx_chg >= 0.5 and sox_chg >= 0.5:
         strong_tail = "보였지만 S&P 500은 아직 50일선·200일선 아래입니다. " if spx_below_both else f"보이며 {spx_note}했습니다. "
-        one_liner = f"{news_prefix}{breadth_txt}지수와 반도체(SOX {sox_chg:+.2f}%)가 동반 강세를 {strong_tail}" + ("" if q_risk else f"QQQ 단기 천장(${q_s['ceil']:,.0f}) 안착 여부를 확인하는 구간입니다.")
+        one_liner = f"{news_prefix}{breadth_txt}지수와 반도체(SOX {sox_chg:+.2f}%)가 동반 강세를 {strong_tail}" + ("" if q_risk else f"QQQ 단기 천장(${q_s['ceil']:,.0f}) 2거래일 안착 여부를 확인하는 구간입니다.")
     elif spx_chg <= -0.5:
         one_liner = f"{news_prefix}{breadth_txt}지수가 밀리며(S&P {spx_chg:+.2f}%) 방어 심리가 커졌습니다. " + ("" if q_risk else f"QQQ 하락 주의선({q_al_str}) 지지 여부를 최우선으로 지켜봐야 합니다.")
     else:
@@ -1280,7 +1476,7 @@ def generate_daily_analysis(
     elif q_below_alert:
         base_case = f"QQQ가 하락 주의선({q_al_str}) 아래에 있어 단기 바닥(${q_s['floor']:,.0f}) 지지력 테스트."
     elif spx_chg >= 0:
-        base_case = f"QQQ 단기 바닥–천장(${q_s['floor']:,.0f}–${q_s['ceil']:,.0f}) 상단 안착 테스트 지속" + (" 및 반도체 상대 약세 점검." if semi_div else ".")
+        base_case = f"QQQ 단기 바닥–천장(${q_s['floor']:,.0f}–${q_s['ceil']:,.0f}) 상단 2거래일 안착 테스트 지속" + (" 및 반도체 상대 약세 점검." if semi_div else ".")
     else:
         base_case = f"QQQ 하락 주의선({q_al_str}) 및 단기 바닥(${q_s['floor']:,.0f}) 지지력 테스트."
 
@@ -1291,6 +1487,8 @@ def generate_daily_analysis(
         risk_triggers.append("반도체 2차 하락 확산")
     if brent and brent["val"] >= 85:
         risk_triggers.append(f"유가(${brent['val']:.1f}) 재급등")
+    if hy and hy["level"] >= 1:
+        risk_triggers.append(f"HY 신용 스프레드({hy['val_str']}) 확대")
     if not risk_triggers:
         risk_triggers.append("예상 밖 물가·정책 악재 출회")
     bear_tail = "QQQ 하락 폭이 더 커질 수 있습니다." if q_risk else f"QQQ 주의선({q_al_str}) 이탈과 함께 변동성이 커질 수 있습니다."
@@ -1307,7 +1505,7 @@ def generate_daily_analysis(
         flip_conds.append(f"QQQ 주의선(${q_al:,.1f}) {'회복' if q_below_alert else '방어'} 여부")
 
     above_all, between_ma, below_all, short_only = [], [], [], []
-    for sym in CORE_TICKERS:
+    for sym in watch_tickers:
         if sym == "QQQ":
             continue
         _, code = trend_position(price_map.get(sym))
@@ -1362,11 +1560,12 @@ def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) ->
     parts = []
     al = short_r["alert_line"] or long_r["alert_line"]
     floor, ceil = short_r["floor"], short_r["ceil"]
+    prev_c = short_r.get("prev_close")
+    atm_iv = short_r.get("atm_iv", 30.0)
     s_cw_gap = (ceil - spot) / spot * 100.0
     floor_broken = spot < floor
     alert_broken = (al is not None and spot < al)
 
-    # status_label과 100% 일치하는 우선순위 (바닥 이탈 -> 주의선 이탈 -> 돌파 -> 천장 근처 -> 안정)
     if floor_broken:
         lower = [v for v in (short_r.get("floor2"), long_r.get("floor")) if v is not None and v < spot]
         next_floor = f"다음 바닥은 **${max(lower):,.1f}**입니다." if lower else "그 아래로는 확인된 바닥이 없습니다."
@@ -1379,24 +1578,24 @@ def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) ->
             f"**{symbol}(${spot:,.2f})**은 단기 바닥(**${floor:,.1f}**) 위에 있지만, "
             f"하락 주의선(**${al:,.1f}**) 아래로 내려와 **흔들림이 커질 수 있는 주의 구간**입니다."
         )
-    elif spot > ceil * 1.015:
+    elif spot > ceil and prev_c is not None and prev_c > ceil:
         parts.append(
-            f"**{symbol}(${spot:,.2f})**은 단기 천장(${ceil:,.1f}) 위로 +1.5% 이상 뚫고 올라간 상태입니다. "
-            f"단기 예상 상단은 **${short_r['em_high']:,.1f}**, 되밀릴 때 1차 지지는 **${ceil:,.1f} → ${floor:,.1f}**입니다."
+            f"**{symbol}(${spot:,.2f})**은 종가 기준 **2거래일 연속** 단기 천장(**${ceil:,.1f}**) 위에 머물며 돌파 안착 흐름입니다. "
+            f"단기 예상 상단은 **${short_r['em_high']:,.1f}**, 되밀릴 때 1차 지지는 **${ceil:,.1f}**입니다."
         )
     elif spot > ceil:
         parts.append(
-            f"**{symbol}(${spot:,.2f})**은 단기 천장(**${ceil:,.1f}**)을 소폭 넘긴 안착 시험 구간(0%–+1.5%)입니다. "
-            f"거래량 동반 안착 전까지는 되밀림 가능성을 열어두는 편이 안전합니다."
+            f"**{symbol}(${spot:,.2f})**은 단기 천장(**${ceil:,.1f}**)을 당일 돌파한 상태입니다. "
+            f"종가 기준 **2거래일 연속 안착** 전까지는 되밀림 가능성을 열어두는 편이 안전합니다."
         )
-    elif spot >= _near_ceiling_threshold(floor, ceil):
+    elif spot >= _near_ceiling_threshold(floor, ceil, atm_iv):
         parts.append(
             f"**{symbol}(${spot:,.2f})**은 단기 천장(**${ceil:,.1f}**) 바로 아래({s_cw_gap:+.1f}%)에 붙어 있습니다. "
             f"추격 매수보다 분할 익절이나 돌파 확인이 유리한 자리입니다."
         )
     else:
         parts.append(
-            f"**{symbol}(${spot:,.2f})**은 단기 바닥–천장(**${floor:,.1f} – ${ceil:,.1f}**) 안에서 움직이고 있습니다. "
+            f"**{symbol}(${spot:,.2f})**은 단기 바닥–천장(**${floor:,.1f} – ${ceil:,.1f}**) 안에서 안정적으로 움직이고 있습니다. "
             f"위쪽 단기 천장까지 **{s_cw_gap:+.1f}%** 여유가 있습니다."
         )
 
@@ -1416,10 +1615,10 @@ def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) ->
     return " ".join(parts)
 
 
-def get_calendar_rows():
+def get_calendar_rows(events: list[dict]):
     today_kst = datetime.now(KST).date()
     rows = []
-    for ev in EVENT_CALENDAR:
+    for ev in events:
         diff = (datetime.strptime(ev["date"], "%Y-%m-%d").date() - today_kst).days
         dday = f"D-{diff}" if diff > 0 else ("🔥 오늘" if diff == 0 else f"종료({abs(diff)}일전)")
         rows.append({**ev, "diff": diff, "dday": dday})
@@ -1430,17 +1629,21 @@ def get_calendar_rows():
 def build_structured_briefing(
     analysis: dict,
     indices: list[dict],
+    kr_markets: list[dict],
     macros: list[dict],
+    credits: list[dict],
     core_data: dict,
+    watch_tickers: list[str],
     price_date: str,
     opt_source_str: str,
 ) -> str:
     now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
     valid_idx = [x for x in indices if x.get("ok")]
-    valid_mac = [m for m in macros if m.get("ok")]
+    valid_kr = [x for x in kr_markets if x.get("ok")]
+    valid_mac = [m for m in macros + credits if m.get("ok")]
 
     lines = [
-        f"📌 [미국장 마감 데이터 자동 브리핑 | 주가 기준: {price_date} (15분 지연)]",
+        f"📌 [미국장 마감 데이터 자동 브리핑 | 정규장 기준: {price_date} (시간외 미반영 · 15분 지연)]",
         f"   옵션 기준: {opt_source_str} | 생성: {now_str}",
         "",
         "■ 데이터 기반 자동 생성 요약 (가격·섹터·금리 조합, 뉴스 원인 아님)",
@@ -1452,9 +1655,10 @@ def build_structured_briefing(
         f"· 다음 판정 일정: {analysis['next_events']}",
         *([f"· 확인 못한 항목(결론 미반영): {', '.join(analysis['missing'])}"] if analysis["missing"] else []),
         "",
-        "■ 1. 지수 & 거시 위험 신호등",
-        " · 지수: " + (" / ".join([f"{x['label']} {x['val_str']}({x['chg_pct']:+.2f}%)" for x in valid_idx]) if valid_idx else "확인 못함"),
-        " · 거시: " + (" / ".join([f"{m['status']} {m['label']} {m['val_str']}({m['chg_pct']:+.1f}%)" for m in valid_mac]) if valid_mac else "확인 못함"),
+        "■ 1. 지수 · 환율 · 거시/신용 신호등",
+        " · 미국 지수: " + (" / ".join([f"{x['label']} {x['val_str']}({x['chg_pct']:+.2f}%)" for x in valid_idx]) if valid_idx else "확인 못함"),
+        " · 환율/국내: " + (" / ".join([f"{x['label']} {x['val_str']}({x['chg_pct']:+.2f}%)" for x in valid_kr]) if valid_kr else "확인 못함"),
+        " · 거시/신용: " + (" / ".join([f"{m['status']} {m['label']} {m['val_str']}({m['chg_str']})" for m in valid_mac]) if valid_mac else "확인 못함"),
         "",
         "■ 2. 업종 강약 & 핵심 엇박자",
         f" · 조회된 {analysis['n_sec']}개 섹터 중 {analysis['up_cnt']}개 상승 · {analysis['dn_cnt']}개 하락",
@@ -1464,9 +1668,10 @@ def build_structured_briefing(
         lines.append(f" · 엇박자: {dv}")
 
     lines.extend(["", "■ 3. 관심 종목 단기·중장기 가격 지도"])
-    mixed_sources = len({core_data[sym][3].get("opt_state", "live") for sym in CORE_TICKERS}) > 1
-    for sym in CORE_TICKERS:
+    mixed_sources = len({core_data[sym][3].get("opt_state", "live") for sym in watch_tickers if sym in core_data}) > 1
+    for sym in watch_tickers:
         if sym not in core_data:
+            lines.append(f" · {sym}: 시세 확인 못함")
             continue
         sp, cg, _, sr, lr = core_data[sym]
         if not sr.get("price_live", True):
@@ -1490,23 +1695,24 @@ def build_structured_briefing(
         f" · 50·200일선 아래: {', '.join(analysis['below_all']) if analysis['below_all'] else '없음'}",
         f" · 상장 초기(20일선 기준): {', '.join(analysis['short_only']) if analysis['short_only'] else '없음'}",
         "",
-        "※ Yahoo Finance 지연 데이터 기반 참고용 브리핑이며 최종 투자 판단은 본인 책임입니다.",
+        "※ Yahoo Finance 지연 데이터 & FRED 공개 지표 기반 참고 자료이며 최종 투자 판단은 본인 책임입니다.",
     ])
     return "\n".join(lines)
 
 
-def render_macro_cards_html(macros: list[dict]) -> str:
+def render_macro_cards_html(items: list[dict]) -> str:
     border_map = {0: "#22c55e", 1: "#f59e0b", 2: "#ef4444"}
     cards = []
-    for m in macros:
+    for m in items:
         bcol = border_map.get(m.get("level", 0), "#475569")
         if m.get("ok"):
+            dt_tag = f" · {m['last_date']}" if m.get("last_date") else ""
             cards.append(
                 f'<div class="macro-card" style="border:1px solid {bcol}; border-left:4px solid {bcol};">'
                 f'<div style="font-size:11.5px; color:#94a3b8;">{html.escape(m["label"])} · <b style="color:#f8fafc;">{m["status"]}</b></div>'
                 f'<div style="font-size:18px; font-weight:700; margin:2px 0;">{html.escape(m["val_str"])} '
-                f'<span style="font-size:12px; color:#94a3b8; font-weight:400;">(전일 대비 {m["chg_pct"]:+.1f}%)</span></div>'
-                f'<div style="font-size:10.5px; color:#64748b;">기준: {html.escape(m["rule"])}</div>'
+                f'<span style="font-size:12px; color:#94a3b8; font-weight:400;">(전일 대비 {html.escape(m["chg_str"])})</span></div>'
+                f'<div style="font-size:10.5px; color:#64748b;">기준: {html.escape(m["rule"])}{html.escape(dt_tag)}</div>'
                 f'</div>'
             )
         else:
@@ -1518,7 +1724,7 @@ def render_macro_cards_html(macros: list[dict]) -> str:
     return (
         f'<div class="macro-grid">{"".join(cards)}</div>'
         f'<div style="font-size:11px; color:#94a3b8; margin-bottom:6px;">'
-        f'※ 테두리 색상 = 위험도 신호등 (🟢 안정 · 🟠 경계 · 🔴 위험) | 괄호 수치는 전일 대비 등락 방향</div>'
+        f'※ 테두리 색상 = 위험도 신호등 (🟢 안정 · 🟠 경계 · 🔴 위험) | HY·CCC 스프레드는 FRED 공식 일간 지수</div>'
     )
 
 
@@ -1532,9 +1738,11 @@ def render_code_wrapped(text: str):
 # ==================== 메인 앱 시작 ====================
 inject_custom_css()
 
+watch_tickers = get_active_watchlist()
+
 for k, v in [
-    ("active_ticker", "NVDA"),
-    ("ticker_input", "NVDA"),
+    ("active_ticker", watch_tickers[0] if watch_tickers else "NVDA"),
+    ("ticker_input", watch_tickers[0] if watch_tickers else "NVDA"),
     ("live_scan_done", False),
     ("force_core_rescan", False),
     ("force_search_ticker", False),
@@ -1554,7 +1762,7 @@ if h2.button("🔄 새로고침", use_container_width=True):
         st.session_state.force_core_rescan = True
     st.rerun()
 
-MENU_ITEMS = ["📰 브리핑", "🗺️ 9종목", "🔍 종목검색", "📅 주요일정"]
+MENU_ITEMS = ["📰 브리핑", "🗺️ 관심종목", "🔍 종목검색", "📅 주요일정"]
 if hasattr(st, "segmented_control"):
     menu = st.segmented_control("메뉴", MENU_ITEMS, default="📰 브리핑", label_visibility="collapsed")
     if not menu:
@@ -1562,52 +1770,61 @@ if hasattr(st, "segmented_control"):
 else:
     menu = st.selectbox("메뉴 이동", MENU_ITEMS, label_visibility="collapsed")
 
-cal_rows = get_calendar_rows()
+cal_dated, cal_undated, cal_source_label = load_calendar_events()
+cal_rows = get_calendar_rows(cal_dated)
 now_kst_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
 
 if menu != "📅 주요일정":
-    price_map = fetch_all_market_prices()
+    price_map = fetch_all_market_prices(tuple(watch_tickers))
     macro_data = parse_macro_from_batch(price_map)
+    credit_data = fetch_fred_credit_spreads()
+    all_risk_indicators = macro_data + credit_data
 
     do_force = bool(st.session_state.force_core_rescan)
     st.session_state.force_core_rescan = False
-    core_data, scanned_t = build_core_data(price_map, force_scan=do_force)
+    core_data, scanned_t = build_watchlist_data(watch_tickers, price_map, force_scan=do_force)
     fetched_kst = price_map.get("_meta", {}).get("fetched_kst", now_kst_str)
 
-    no_price = [sym for sym in CORE_TICKERS if not core_data[sym][3].get("price_live", True)]
-    got_dates = [price_map[sym]["last_date"] for sym in ["QQQ"] + CORE_TICKERS if isinstance(price_map.get(sym), dict)]
+    no_price = [sym for sym in watch_tickers if sym not in core_data or not core_data[sym][3].get("price_live", True)]
+    got_dates = [price_map[sym]["last_date"] for sym in ["QQQ"] + watch_tickers if isinstance(price_map.get(sym), dict)]
     price_date = got_dates[0] if got_dates else ""
-    if len(no_price) == len(CORE_TICKERS):
+    if len(no_price) == len(watch_tickers):
         price_line = '<span class="meta-badge-bad">⛔ 야후 주가 조회 실패 — 아래 가격은 저장값이라 판단에 쓰지 마세요</span> &nbsp;|&nbsp; '
     else:
-        price_line = f'📅 <b>주가 기준:</b> {html.escape(price_date)} (Yahoo Finance · 약 15분 지연) &nbsp;|&nbsp; '
+        price_line = f'📅 <b>정규장 주가:</b> {html.escape(price_date)} (시간외 미반영 · Yahoo 15분 지연) &nbsp;|&nbsp; '
         if no_price:
-            price_line += f'<span class="meta-badge-bad">⛔ 주가 못 받은 종목: {", ".join(no_price)}</span> &nbsp;|&nbsp; '
+            price_line += f'<span class="meta-badge-bad">⛔ 미수신: {", ".join(no_price)}</span> &nbsp;|&nbsp; '
 
-    by_state = {k: [sym for sym in CORE_TICKERS if core_data[sym][3].get("opt_state", "live") == k] for k in ("live", "prev", "saved")}
-    n_live, not_live = len(by_state["live"]), by_state["prev"] + by_state["saved"]
+    by_state = {
+        k: [sym for sym in watch_tickers if sym in core_data and core_data[sym][3].get("opt_state", "live") == k]
+        for k in ("live", "prev", "saved", "hv_fallback")
+    }
+    n_total = len(watch_tickers)
+    n_live = len(by_state["live"])
+    not_live = by_state["prev"] + by_state["saved"] + by_state["hv_fallback"]
     saved_age = max((datetime.now(KST).date() - datetime.strptime(BASELINE_DATE, "%Y-%m-%d").date()).days, 0)
     saved_expired = saved_age > BASELINE_EXPIRE_DAYS
     saved_txt = f"{BASELINE_DATE} 저장값 ({saved_age}일 지남{' · 만료' if saved_expired else ''})"
+
     old_parts = []
-    for state, state_name in (("prev", "이전 스캔값"), ("saved", f"저장값({saved_age}일 지남)")):
+    for state, state_name in (("prev", "이전 스캔값"), ("saved", f"저장값({saved_age}일 지남)"), ("hv_fallback", "HV20 추정")):
         if by_state[state]:
-            who = "9종목 모두" if len(by_state[state]) == len(CORE_TICKERS) else ", ".join(by_state[state])
+            who = f"{n_total}종목 모두" if len(by_state[state]) == n_total else ", ".join(by_state[state])
             old_parts.append(f"{state_name}: {who}")
     old_txt = " · ".join(old_parts)
 
     if not st.session_state.live_scan_done:
-        bcls = "meta-badge-bad" if saved_expired else "meta-badge-warn"
-        opt_badge_html = f'<span class="{bcls}">⚠️ 옵션: {saved_txt} (9종목 메뉴에서 최신 스캔)</span>'
-        opt_source_str = saved_txt
-    elif n_live == len(CORE_TICKERS):
-        opt_badge_html = f'<span class="meta-badge-ok">✅ 옵션: 최신 스캔 ({scanned_t} · {n_live}/9종목)</span>'
+        bcls = "meta-badge-bad" if (saved_expired and by_state["saved"]) else "meta-badge-warn"
+        opt_badge_html = f'<span class="{bcls}">⚠️ 옵션: {old_txt or saved_txt} (관심종목 탭에서 최신 스캔)</span>'
+        opt_source_str = old_txt or saved_txt
+    elif n_live == n_total:
+        opt_badge_html = f'<span class="meta-badge-ok">✅ 옵션: 최신 스캔 ({scanned_t} · {n_live}/{n_total}종목)</span>'
         opt_source_str = f"최신 스캔 ({scanned_t}, 15분 지연)"
     elif n_live > 0:
-        opt_badge_html = f'<span class="meta-badge-warn">⚠️ 옵션: 일부만 최신 ({scanned_t} · {n_live}/9종목) · {old_txt}</span>'
-        opt_source_str = f"일부만 최신 스캔 ({scanned_t} · {n_live}/9종목) · {old_txt}"
+        opt_badge_html = f'<span class="meta-badge-warn">⚠️ 옵션: 일부만 최신 ({scanned_t} · {n_live}/{n_total}종목) · {old_txt}</span>'
+        opt_source_str = f"일부만 최신 스캔 ({scanned_t} · {n_live}/{n_total}종목) · {old_txt}"
     else:
-        opt_badge_html = f'<span class="meta-badge-bad">⛔ 옵션 스캔 실패 (0/9종목) · {old_txt}</span>'
+        opt_badge_html = f'<span class="meta-badge-bad">⛔ 옵션 스캔 실패 (0/{n_total}종목) · {old_txt}</span>'
         opt_source_str = f"스캔 실패 · {old_txt}"
 
     st.markdown(
@@ -1625,9 +1842,10 @@ if menu != "📅 주요일정":
     q_live = q_s.get("price_live", True)
     q_st = status_of(q_spot, q_s, q_al)
     q_cush_txt = format_alert_cushion(q_spot, q_al)[0] if q_live else "현재가 확인 못함"
-    d_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 2)
-    w_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 1)
-    x_cnt = sum(1 for m in macro_data if not m.get("ok"))
+
+    d_cnt = sum(1 for m in all_risk_indicators if m.get("ok") and m["level"] == 2)
+    w_cnt = sum(1 for m in all_risk_indicators if m.get("ok") and m["level"] == 1)
+    x_cnt = sum(1 for m in all_risk_indicators if not m.get("ok"))
 
     if q_st.startswith("🔴"):
         sig_bg = "rgba(239,68,68,0.18); border:1px solid #ef4444;"
@@ -1638,17 +1856,17 @@ if menu != "📅 주요일정":
     else:
         sig_bg = "rgba(34,197,94,0.15); border:1px solid #22c55e;"
     q_price_txt = f"<b>${q_spot:,.2f}</b> ({fmt_chg(q_chg)}) · {html.escape(q_cush_txt)}" if q_live else f"{html.escape(q_s['price_note'])} ${q_spot:,.2f}"
-    x_txt = f" · ⚪ 확인 못함 {x_cnt}" if x_cnt else ""
+    x_txt = f" · ⚪ 미수신 {x_cnt}" if x_cnt else ""
     st.markdown(
         f'<div class="top-signal-bar" style="background:{sig_bg}">'
         f'<b>나스닥(QQQ) {q_st}</b> · {q_price_txt} &nbsp;|&nbsp; '
-        f'거시 경보 <b>🔴 {d_cnt} · 🟠 {w_cnt}{x_txt}</b>'
+        f'거시·신용 경보 <b>🔴 {d_cnt} · 🟠 {w_cnt}{x_txt}</b>'
         f'</div>',
         unsafe_allow_html=True,
     )
 
-    with st.expander("🚦 거시 4대 위험 신호등 & QQQ 상세 채널 펼치기", expanded=False):
-        st.markdown(render_macro_cards_html(macro_data), unsafe_allow_html=True)
+    with st.expander("🚦 거시 4대 + FRED 신용 스프레드(HY·CCC) & QQQ 상세 채널 펼치기", expanded=False):
+        st.markdown(render_macro_cards_html(all_risk_indicators), unsafe_allow_html=True)
         st.markdown(
             f"- **QQQ 단기 바닥–천장(1–2주):** `${q_s['floor']:,.0f}` – `${q_s['ceil']:,.0f}` · 주의선 `{q_al_lbl}` ({q_cush_txt})\n"
             f"- **QQQ 중장기 큰 바닥–천장(1–3개월):** `${q_l['floor']:,.0f}` – `${q_l['ceil']:,.0f}` ({pc_ratio_label(q_l['oi_pc'])})"
@@ -1657,7 +1875,8 @@ if menu != "📅 주요일정":
 
 # ==================== MENU 1: 마감 브리핑 ====================
 if menu == "📰 브리핑":
-    indices = parse_indices_from_batch(price_map)
+    indices = parse_specs_from_batch(price_map, INDEX_SPECS)
+    kr_markets = parse_specs_from_batch(price_map, KR_MARKET_SPECS)
     sectors = parse_sectors_from_batch(price_map)
 
     user_headline = st.text_input(
@@ -1665,7 +1884,7 @@ if menu == "📰 브리핑":
         placeholder="예: 트럼프 대중 칩법안 서명 방침 / 미·중 휴전 연장 (뉴스 원인은 직접 확인 필요)",
     )
 
-    analysis = generate_daily_analysis(indices, macro_data, sectors, core_data, price_map, cal_rows, user_headline)
+    analysis = generate_daily_analysis(indices, macro_data, credit_data, sectors, core_data, watch_tickers, price_map, cal_rows, user_headline)
 
     if not analysis["ok"]:
         st.error(
@@ -1681,7 +1900,7 @@ if menu == "📰 브리핑":
     st.markdown(
         f'<div class="conclusion-box">'
         f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">'
-        f'🤖 데이터 기반 자동 생성 요약 ({html.escape(price_date)} 기준 · 가격/섹터/금리 조합)</div>'
+        f'🤖 데이터 기반 자동 생성 요약 ({html.escape(price_date)} 정규장 · 가격/섹터/금리 조합)</div>'
         f'<div>{html.escape(analysis["one_liner"])}</div>'
         f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">'
         f'※ 실제 뉴스 원인을 해석한 글이 아니라 지수·섹터·금리 수치 조합으로 자동 생성된 참고 요약입니다.</div>'
@@ -1698,7 +1917,7 @@ if menu == "📰 브리핑":
     if analysis["missing"]:
         st.warning(f"⚠️ 확인 못한 항목이 있어 결론에 반영하지 않았습니다: {', '.join(analysis['missing'])}")
 
-    st.markdown("##### 📊 미국 주요 지수 마감")
+    st.markdown("##### 📊 미국 주요 지수 마감 (정규장)")
     idx_cards = []
     for item in indices:
         if item.get("ok"):
@@ -1713,8 +1932,24 @@ if menu == "📰 브리핑":
                 f'<div class="stock-cell"><span class="stock-cell-label">{html.escape(item["label"])}</span>'
                 f'<span class="stock-cell-val" style="color:#64748b;">⚪ 확인 못함</span></div>'
             )
-    if idx_cards:
-        st.markdown(f'<div class="stock-grid" style="margin-bottom:10px;">{"".join(idx_cards)}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="stock-grid" style="margin-bottom:8px;">{"".join(idx_cards)}</div>', unsafe_allow_html=True)
+
+    st.markdown("##### 🇰🇷 환율 · 국내 증시 스냅샷")
+    kr_cards = []
+    for item in kr_markets:
+        if item.get("ok"):
+            c_col = "#4ade80" if item["chg_pct"] >= 0 else "#f87171"
+            kr_cards.append(
+                f'<div class="stock-cell"><span class="stock-cell-label">{html.escape(item["label"])}</span>'
+                f'<span class="stock-cell-val">{html.escape(item["val_str"])}<br>'
+                f'<span style="color:{c_col}; font-size:11.5px;">({item["chg_pct"]:+.2f}%)</span></span></div>'
+            )
+        else:
+            kr_cards.append(
+                f'<div class="stock-cell"><span class="stock-cell-label">{html.escape(item["label"])}</span>'
+                f'<span class="stock-cell-val" style="color:#64748b;">⚪ 확인 못함</span></div>'
+            )
+    st.markdown(f'<div class="stock-grid-3" style="margin-bottom:10px;">{"".join(kr_cards)}</div>', unsafe_allow_html=True)
 
     st.markdown(f"##### 🧭 {analysis['n_sec']}개 섹터 강약 ({analysis['up_cnt']}상승 · {analysis['dn_cnt']}하락)")
     if sectors:
@@ -1742,7 +1977,7 @@ if menu == "📰 브리핑":
         for dv in analysis["divergences"]:
             st.warning(f"⚠️ {dv}")
     elif analysis["can_judge_div"]:
-        st.success("🟢 지수·반도체·금리 간 뚜렷한 엇박자 없음")
+        st.success("🟢 지수·반도체·금리·신용 간 뚜렷한 엇박자 없음")
     if not analysis["can_judge_div"]:
         st.info("⚪ 반도체(SOX)·VIX·10년 금리 중 받지 못한 값이 있어 엇박자를 모두 판정하지는 못했습니다.")
 
@@ -1755,11 +1990,13 @@ if menu == "📰 브리핑":
     )
 
     with st.expander("📋 단톡방 · 메모장 복사용 마감 브리핑 (펼쳐서 우측 상단 복사)", expanded=False):
-        briefing_txt = build_structured_briefing(analysis, indices, macro_data, core_data, price_date, opt_source_str)
+        briefing_txt = build_structured_briefing(
+            analysis, indices, kr_markets, macro_data, credit_data, core_data, watch_tickers, price_date, opt_source_str
+        )
         render_code_wrapped(briefing_txt)
 
     with st.expander("🗞️ 종목별 최신 영문 뉴스 헤드라인 보기", expanded=False):
-        ntk = st.selectbox("뉴스 볼 종목", CORE_TICKERS, index=6)
+        ntk = st.selectbox("뉴스 볼 종목", watch_tickers, index=0)
         news_list = fetch_ticker_news(ntk, limit=5)
         if news_list:
             for n in news_list:
@@ -1772,23 +2009,43 @@ if menu == "📰 브리핑":
             st.caption("현재 조회되는 최신 뉴스가 없거나 야후 뉴스가 일시 지연 중입니다.")
 
 
-# ==================== MENU 2: 9종목 한눈에 ====================
-elif menu == "🗺️ 9종목":
-    if st.button("🔄 9종목 최신 옵션 스캔 (Yahoo 15분 지연 · 약 8초)", use_container_width=True, type="primary"):
+# ==================== MENU 2: 관심종목 한눈에 (커스텀 URL 북마크 지원) ====================
+elif menu == "🗺️ 관심종목":
+    if st.button(f"🔄 {len(watch_tickers)}종목 최신 옵션 스캔 (Yahoo 15분 지연 · 약 8초)", use_container_width=True, type="primary"):
         st.session_state.live_scan_done = True
         st.session_state.force_core_rescan = True
         st.rerun()
 
+    with st.expander("🔖 내 종목 목록 바꾸기 · 북마크 URL 만들기", expanded=False):
+        st.caption("쉼표(,)로 구분해 최대 15개 미국 티커를 넣으면 주소창에 `?tickers=...`가 자동 저장됩니다. 이 주소를 홈 화면에 추가하거나 친구에게 공유하면 각자 종목으로 열립니다.")
+        with st.form("watchlist_edit_form"):
+            wl_in = st.text_input("관심 티커 목록", value=", ".join(watch_tickers))
+            b1, b2 = st.columns(2)
+            apply_wl = b1.form_submit_button("✅ 목록 적용", use_container_width=True)
+            reset_wl = b2.form_submit_button("↩️ 기본 9종목 복원", use_container_width=True)
+            if apply_wl:
+                parsed_wl = parse_ticker_list(wl_in)
+                if parsed_wl:
+                    update_watchlist(parsed_wl)
+                    st.rerun()
+            elif reset_wl:
+                update_watchlist(list(DEFAULT_TICKERS))
+                st.rerun()
+        st.code(f"?tickers={','.join(watch_tickers)}", language="text")
+
     if not st.session_state.live_scan_done:
-        if saved_expired:
-            st.error(f"🚨 현재 9종목 옵션 바닥·천장은 **{BASELINE_DATE} 저장값({saved_age}일 지남 · 만료)**입니다. 위 버튼으로 최신 옵션을 스캔하세요.")
+        if saved_expired and by_state["saved"]:
+            st.error(f"🚨 현재 옵션 바닥·천장은 **{BASELINE_DATE} 저장값({saved_age}일 지남 · 만료)**입니다. 위 버튼으로 최신 옵션을 스캔하세요.")
         else:
-            st.warning(f"⚠️ 현재 9종목 옵션 바닥·천장은 **{BASELINE_DATE} 저장 기준값**({saved_age}일 지남)입니다. 최신 옵션 벽으로 갱신하려면 위 버튼을 누르세요.")
+            st.warning(f"⚠️ 현재 옵션 바닥·천장은 **{old_txt or saved_txt}**입니다. 최신 옵션 벽으로 갱신하려면 위 버튼을 누르세요.")
     elif not_live:
         st.warning(f"⚠️ 이번 스캔에서 옵션을 받지 못한 종목이 있습니다. {old_txt}. 1–2분 뒤 다시 스캔해 주세요.")
 
     table_rows, cushion_rows = [], []
-    for sym in CORE_TICKERS:
+    for sym in watch_tickers:
+        if sym not in core_data:
+            st.warning(f"⚪ **{sym}**: 야후에서 시세를 불러오지 못했습니다. 미국 상장 티커인지 확인해 주세요.")
+            continue
         sp, cg, _, sr, lr = core_data[sym]
         al = sr["alert_line"] or lr["alert_line"]
         al_lbl = f"(${al:,.1f})" if al is not None else ""
@@ -1797,15 +2054,15 @@ elif menu == "🗺️ 9종목":
         cush_txt, cush_val = format_alert_cushion(sp, al) if price_ok else ("현재가 확인 못함", None)
         _, tr_code = trend_position(price_map.get(sym))
         tr_tag = trend_short_tag(tr_code)
-        pc_short = pc_ratio_short(lr["oi_pc"])
+        pc_short = pc_ratio_short(lr["oi_pc"]) if lr.get("opt_state") != "hv_fallback" else "옵션 미수신"
         cg_col = "#94a3b8" if cg is None else ("#4ade80" if cg >= 0 else "#f87171")
-        cg_txt = fmt_chg(cg) if price_ok else sr["price_note"]
+        cg_txt = fmt_chg(cg) if price_ok else sr.get("price_note", "")
 
         liq_tag = ' <span class="meta-badge-warn">유동성 얇음</span>' if sr.get("low_liquidity") else ""
         card_html = (
             f'<div class="stock-card">'
             f'<div class="stock-card-head">'
-            f'<div><span style="font-size:17px; font-weight:800;">{sym}</span> '
+            f'<div><span style="font-size:17px; font-weight:800;">{html.escape(sym)}</span> '
             f'<span style="font-size:15px; font-weight:700; margin-left:6px;">${sp:,.2f}</span> '
             f'<span style="font-size:13px; color:{cg_col}; font-weight:600;">({html.escape(cg_txt)})</span>{liq_tag}</div>'
             f'<div style="font-size:12.5px; font-weight:700;">{st_b}</div>'
@@ -1829,7 +2086,7 @@ elif menu == "🗺️ 9종목":
             "종목": sym, "상태": st_b, "현재가($)": round(sp, 2), "등락": fmt_chg(cg, 1),
             "단기 바닥–천장": f"${sr['floor']:,.1f}–${sr['ceil']:,.1f}",
             "중장기 바닥–천장": f"${lr['floor']:,.1f}–${lr['ceil']:,.1f}",
-            "주의선 여유": cush_txt, "풋/콜 비율": pc_ratio_label(lr["oi_pc"]),
+            "주의선 여유": cush_txt, "풋/콜 비율": pc_short,
             "바닥·천장 기준": option_source_text(sr),
         })
         if cush_val is not None:
@@ -1855,17 +2112,18 @@ elif menu == "🗺️ 9종목":
         )
         st.plotly_chart(fig_c, use_container_width=True)
 
-    with st.expander("📋 PC·태블릿용 전체 비교표 보기", expanded=False):
-        st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+    if table_rows:
+        with st.expander("📋 PC·태블릿용 전체 비교표 보기", expanded=False):
+            st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 
-    with st.expander("📖 상태 판정 기준 (바닥 이탈 · 돌파 · 천장 근처)", expanded=False):
+    with st.expander("📖 상태 판정 기준 (2거래일 안착 · 바닥 이탈)", expanded=False):
         st.markdown(
             """
             - **🔴 단기 바닥 이탈:** 현재가가 단기 바닥 아래로 내려간 구간 (최우선 경고)
             - **🔴 흔들림 주의:** 현재가가 하락 주의선 아래로 이탈해 변동성이 커질 수 있는 구간
-            - **🚀 천장 돌파 안착:** 현재가가 단기 천장보다 **+1.5% 초과** 상승
-            - **⚡ 천장 소폭 돌파:** 현재가가 단기 천장보다 **0% – +1.5%** 위에 있는 안착 시험 구간
-            - **🟠 천장 근처:** 단기 천장 바로 아래 저항 경계 구간 (종목별 채널 폭에 맞춰 자동 조정)
+            - **🚀 천장 돌파 안착:** 종가가 **2거래일 연속** 단기 천장 위를 유지한 구간
+            - **⚡ 천장 돌파 시도:** 당일 단기 천장을 넘었으나 아직 2거래일 안착 전인 시험 구간
+            - **🟠 천장 근처:** 단기 천장 바로 아래 저항 경계 구간 (종목별 변동성·채널 폭 반영)
             - **🟢 안정 구간:** 단기 바닥과 천장 사이, 주의선 위에서 정상 주행 중
             - **⚪ 시세 확인 못함:** 야후에서 현재가를 받지 못해 판정하지 않은 상태
             """
@@ -1874,16 +2132,15 @@ elif menu == "🗺️ 9종목":
 
 # ==================== MENU 3: 종목 검색 · 쉬운 가격 지도 ====================
 elif menu == "🔍 종목검색":
-    # 모바일 가로 칩 (세로 9버튼 적층 방지)
     if hasattr(st, "pills"):
-        default_pill = st.session_state.active_ticker if st.session_state.active_ticker in CORE_TICKERS else None
-        picked_pill = st.pills("빠른 선택", CORE_TICKERS, default=default_pill, label_visibility="collapsed")
+        default_pill = st.session_state.active_ticker if st.session_state.active_ticker in watch_tickers else None
+        picked_pill = st.pills("빠른 선택", watch_tickers, default=default_pill, label_visibility="collapsed")
         if picked_pill and picked_pill != st.session_state.active_ticker:
             st.session_state.active_ticker = picked_pill
             st.session_state.ticker_input = picked_pill
             st.rerun()
     else:
-        picked_sel = st.selectbox("핵심 종목 빠른 선택", ["직접 입력"] + CORE_TICKERS, label_visibility="collapsed")
+        picked_sel = st.selectbox("관심 종목 빠른 선택", ["직접 입력"] + watch_tickers, label_visibility="collapsed")
         if picked_sel != "직접 입력" and picked_sel != st.session_state.active_ticker:
             st.session_state.active_ticker = picked_sel
             st.session_state.ticker_input = picked_sel
@@ -1913,10 +2170,11 @@ elif menu == "🔍 종목검색":
         meta = fetch_single_ticker_meta(ticker, price_map.get(ticker), force=force_this)
 
     short_r, long_r = None, None
-    spot, day_high, chg_pct, hv20, expirations = None, None, 0.0, None, []
+    spot, prev_close, day_high, chg_pct, hv20, expirations = None, None, None, 0.0, None, []
 
     if meta and meta.get("ok"):
         spot = meta["spot"]
+        prev_close = meta["prev"]
         day_high = meta["day_high"]
         chg_pct = meta["chg_pct"]
         hv20 = meta["hv20"]
@@ -1925,11 +2183,14 @@ elif menu == "🔍 종목검색":
             s_exp, l_exp = pick_short_and_long_expiries(expirations)
             short_r = analyze_horizon(ticker, spot, s_exp, wide=False, force=force_this)
             long_r = analyze_horizon(ticker, spot, l_exp, wide=True, force=force_this) if l_exp != s_exp else short_r
-            if short_r and long_r and ticker in CORE_TICKERS:
+            if short_r and long_r:
                 now_t = datetime.now(KST).strftime("%m/%d %H:%M KST")
-                st.session_state.last_good_options[ticker] = (spot, {**short_r, "scan_time": now_t}, {**long_r, "scan_time": now_t})
+                extra = {"scan_time": now_t, "price_live": True, "prev_close": prev_close, "day_high": day_high}
+                short_r = {**short_r, **extra}
+                long_r = {**long_r, **extra}
+                if ticker in watch_tickers or ticker in BASELINE_CHANNELS:
+                    st.session_state.last_good_options[ticker] = (spot, short_r, long_r)
 
-    # 핵심 9종목 옵션 실패 시 이전 스캔값/저장값 폴백
     if (short_r is None or long_r is None) and ticker in BASELINE_CHANNELS:
         live_p = price_map.get(ticker) or (meta if (meta and meta.get("ok")) else None)
         spot, chg_pct, hv20, short_r, long_r = make_fallback_pair(
@@ -1941,9 +2202,8 @@ elif menu == "🔍 종목검색":
         else:
             st.error("⛔ 야후에서 주가와 옵션을 모두 받지 못했습니다. 아래 숫자는 예전 값이라 판단에 쓰지 마세요.")
 
-    # 일반 검색 종목(예: TSLA, AVGO)에서 주가는 성공했지만 옵션 체인만 야후 제한/미상장일 때 HV20 임시 범위 표시
     elif spot is not None and (short_r is None or long_r is None):
-        short_r, long_r = make_hv_fallback_pair(spot, hv20)
+        short_r, long_r = make_hv_fallback_pair(spot, hv20, prev_close=prev_close, day_high=day_high)
         if meta.get("opt_err") == "rate_limit":
             st.warning(f"⚠️ Yahoo 옵션 서버가 일시 요청 제한(429) 상태입니다. **{ticker} 최신 주가 + HV20 기반 예상 범위**를 먼저 표시했습니다. 1–2분 뒤 `🔄 재조회`를 눌러 보세요.")
         else:
@@ -2087,12 +2347,12 @@ elif menu == "🔍 종목검색":
             )
 
 
-# ==================== MENU 4: 주요 일정 ====================
+# ==================== MENU 4: 주요 일정 (구글 시트 연동 지원) ====================
 elif menu == "📅 주요일정":
     st.markdown(
         f'<div class="meta-strip">'
         f'📅 <b>일정 기준:</b> 미국 현지 날짜 · D-Day는 한국시간({html.escape(now_kst_str)}) 기준<br>'
-        f'🔄 <b>일정 마지막 갱신:</b> {CALENDAR_UPDATED} &nbsp;|&nbsp; 실적일은 회사가 확정하기 전 예상일'
+        f'🔄 <b>일정 소스:</b> {html.escape(cal_source_label)} &nbsp;|&nbsp; 실적일은 회사 확정 전 예상일'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -2125,7 +2385,7 @@ elif menu == "📅 주요일정":
         and (not only_top or c["imp"].startswith("🔴"))
     ]
 
-    undated = [ev for ev in UNDATED_EVENTS if ev["cat"] in picked_cats and (not only_top or ev["imp"].startswith("🔴"))]
+    undated = [ev for ev in cal_undated if ev["cat"] in picked_cats and (not only_top or ev["imp"].startswith("🔴"))]
     if f_cal or undated:
         for ev in f_cal + [{**ev, "date": "날짜 미정", "dday": "D-?", "diff": 999} for ev in undated]:
             border_c = "#ef4444" if ev["imp"].startswith("🔴") else ("#f59e0b" if ev["imp"].startswith("🟠") else "#38bdf8")
