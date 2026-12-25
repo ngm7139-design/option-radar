@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hmac
 import html
 import io
+import json
 import math
 import re
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import numpy as np
 import pandas as pd
@@ -15,8 +19,10 @@ from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
 
+APP_VERSION = "v6.6"
+
 st.set_page_config(
-    page_title="미국주식 쉬운 가격 지도 v6.5",
+    page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
     page_icon="🗺️",
     layout="centered",
 )
@@ -51,7 +57,7 @@ MACRO_SPECS = [
 # FRED 3단 신용 방화벽 (전체 HY -> 중위권 Single-B -> 최하위 CCC)
 FRED_CREDIT_SPECS = [
     {"key": "HY_OAS", "series": "BAMLH0A0HYM2", "label": "하이일드 전체 (HY)", "warn": 350.0, "danger": 450.0, "lt_avg": 514.0, "rule": "350bp 경계 / 450bp 위험", "role": "미국 기업 신용 전반(시스템 전이 판별)"},
-    {"key": "B_OAS", "series": "BAMLH0A2HYB", "label": "중위권 정크 (Single-B)", "warn": 430.0, "danger": 550.0, "lt_avg": 530.0, "rule": "430bp 경계 / 550bp 위험", "role": "최하위 위기가 중위권으로 번지는 방화벽"},
+    {"key": "B_OAS", "series": "BAMLH0A2HYB", "label": "중위권 정크 (Single-B)", "warn": 430.0, "danger": 550.0, "lt_avg": 515.0, "rule": "430bp 경계 / 550bp 위험", "role": "최하위 위기가 중위권으로 번지는 방화벽"},
     {"key": "CCC_OAS", "series": "BAMLH0A3HYC", "label": "최하위 한계기업 (CCC)", "warn": 1200.0, "danger": 1500.0, "lt_avg": 1099.0, "rule": "1,200bp 경계 / 1,500bp 위험", "role": "고차입·한계 차입자(네오클라우드·부실 중소) 스트레스"},
 ]
 
@@ -239,89 +245,211 @@ def load_calendar_events() -> tuple[list[dict], list[dict], str]:
 
 
 # ==================== FRED 3단 신용 스프레드 수집 + 정밀 진단 엔진 ====================
+# FRED는 2026-12-18 무렵부터 키 없는 CSV 자동 다운로드(fredgraph.csv)를 403으로 막는다.
+# 그래서 프로그램용 공식 통로(API)와 무료 키를 쓴다. 키는 Streamlit Secrets의 fred_api_key에만 넣는다.
+FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
+FRED_KEY_PAGE = "https://fredaccount.stlouisfed.org/apikeys"
+FRED_NOTICE = "This product uses the FRED® API but is not endorsed or certified by the Federal Reserve Bank of St. Louis."
+FRED_TIMEOUT_SEC = 6
+FRED_RETRY_SEC = 60  # 실패 직후 이 시간 동안은 다시 묻지 않는다 (누를 때마다 화면이 느려지는 것 방지)
+FRED_KEY_PROBLEMS = ("no_key", "placeholder", "bad_key")
+
+
+class FredError(Exception):
+    """FRED 조회 실패. code = 실패 이유, rows = 그래도 받은 지표. 키 값은 절대 담지 않는다."""
+
+    def __init__(self, code: str, rows: dict | None = None):
+        super().__init__(code)
+        self.code = code
+        self.rows = rows or {}
+
+
+def get_fred_api_key() -> str:
+    """Secrets에서 fred_api_key를 찾는다. 맨 아래([target_plans...] 밑)에 붙여넣었어도 찾는다."""
+    def find(node) -> str:
+        children = []
+        for name, value in node.items():
+            if hasattr(value, "items"):
+                children.append(value)
+            elif str(name).strip().lower() == "fred_api_key" and str(value).strip():
+                return str(value).strip()
+        for child in children:
+            hit = find(child)
+            if hit:
+                return hit
+        return ""
+
+    try:
+        return find(st.secrets)
+    except Exception:
+        return ""
+
+
+def fred_reason_text(code: str, key_len: int = 0) -> str:
+    return {
+        "no_key": "FRED 무료 키가 아직 없습니다. FRED가 2026년 12월 18일 무렵부터 키 없는 자동 접속을 막아, 키를 한 번 넣어야 숫자가 나옵니다.",
+        "placeholder": "키 자리에 안내 문구가 그대로 들어 있습니다. 발급받은 32자 키로 바꿔 주세요.",
+        "bad_key": f"FRED가 이 키를 등록된 키로 인정하지 않았습니다. 지금 넣은 키는 {key_len}자입니다 (정상은 영어 소문자·숫자 32자).",
+        "rate": "FRED가 요청이 많다며 잠시 막았습니다. 1–2분 뒤 새로고침해 주세요.",
+        "blocked": "FRED가 이 서버의 접속을 거부했습니다 (403).",
+        "server": "FRED 서버에 일시 오류가 있습니다. 잠시 뒤 새로고침해 주세요.",
+        "network": "FRED 서버에 연결하지 못했습니다 (응답 지연 또는 끊김). 잠시 뒤 새로고침해 주세요.",
+        "format": "FRED가 예상과 다른 내용으로 답했습니다.",
+    }.get(code, "")
+
+
+def _fred_fetch_one(series: str, api_key: str) -> list[tuple[str, float]]:
+    """공식 API에서 최근 관측치를 (날짜, bp)로 받아 오래된 날짜부터 돌려준다. 실패하면 FredError."""
+    query = urllib.parse.urlencode({
+        "series_id": series,
+        "api_key": api_key,
+        "file_type": "json",
+        "sort_order": "desc",
+        "limit": 130,
+    })
+    code = "network"
+    for attempt in range(2):
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(f"{FRED_API_URL}?{query}", timeout=FRED_TIMEOUT_SEC) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            rows = []
+            for ob in payload["observations"]:
+                raw_txt = str(ob.get("value", "")).strip()
+                if raw_txt in ("", "."):  # 휴일처럼 값이 없는 날
+                    continue
+                raw_v = float(raw_txt)
+                rows.append((str(ob["date"]), raw_v * 100.0 if raw_v < 50.0 else raw_v))
+            if rows:
+                return sorted(rows)
+            code = "format"
+        except urllib.error.HTTPError as e:
+            try:
+                msg = str(json.loads(e.read().decode("utf-8", "replace")).get("error_message", ""))
+            except Exception:
+                msg = ""
+            if e.code == 400:
+                code = "bad_key" if "api_key" in msg else "format"
+            else:
+                code = {403: "blocked", 429: "rate"}.get(e.code, "server")
+            if e.code in (400, 403, 429):
+                break
+        except (ValueError, KeyError, TypeError, AttributeError):
+            code = "format"
+        except Exception:
+            code = "network"
+        if attempt == 0:
+            if time.monotonic() - started > 3:
+                break
+            time.sleep(0.5)
+    raise FredError(code)
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_fred_credit_spreads() -> tuple[list[dict], pd.DataFrame]:
+def _fred_load_all(_api_key: str) -> dict:
+    """세 지표를 동시에 받는다. 하나라도 실패하면 예외를 던져서, 실패가 1시간 동안 저장되지 않게 한다."""
+    with ThreadPoolExecutor(max_workers=len(FRED_CREDIT_SPECS)) as pool:
+        jobs = {spec["series"]: pool.submit(_fred_fetch_one, spec["series"], _api_key) for spec in FRED_CREDIT_SPECS}
+    rows, codes = {}, []
+    for series, job in jobs.items():
+        try:
+            rows[series] = job.result()
+        except FredError as e:
+            codes.append(e.code)
+    if codes:
+        raise FredError(codes[0], rows)
+    return rows
+
+
+@st.cache_resource(show_spinner=False)
+def _fred_memory() -> dict:
+    """마지막으로 받은 값과 직전 실패를 기억한다 (새로고침해도 유지, 앱이 재시작되면 초기화)."""
+    return {"good": {}, "fail_code": "", "fail_rows": {}, "fail_key": None, "fail_at": 0.0}
+
+
+def fetch_fred_credit_spreads() -> tuple[list[dict], pd.DataFrame, dict]:
     """
-    FRED 공개 CSV에서 HY(전체) · Single-B(중위권 방화벽) · CCC(최하위 한계기업) 수집.
-    최신 수치, 전일 대비, 1개월(약 20거래일) 대비, 장기 평균 대비, 최근 90거래일 시계열 반환.
+    FRED 공식 API에서 HY(전체) · Single-B(중위권 방화벽) · CCC(최하위 한계기업) 수집.
+    최신 수치, 전일 대비, 1개월(약 20거래일) 대비, 장기 평균 대비, 최근 90거래일 시계열,
+    그리고 연결 상태(실패 이유 · 이전 값으로 채운 항목)를 반환.
     """
+    api_key = get_fred_api_key()
+    memo = _fred_memory()
+    rows, code = {}, ""
+    if not api_key:
+        code = "no_key"
+    elif not api_key.isascii():
+        code = "placeholder"
+    elif memo["fail_code"] and memo["fail_key"] == hash(api_key) and time.time() - memo["fail_at"] < FRED_RETRY_SEC:
+        rows, code = dict(memo["fail_rows"]), memo["fail_code"]
+    else:
+        try:
+            rows = dict(_fred_load_all(api_key))
+            memo["fail_code"] = ""
+        except FredError as e:
+            rows, code = dict(e.rows), e.code
+            memo.update(fail_code=code, fail_rows=dict(rows), fail_key=hash(api_key), fail_at=time.time())
+    memo["good"].update(rows)
+
+    stale = []
+    if code and code not in FRED_KEY_PROBLEMS:
+        for spec in FRED_CREDIT_SPECS:
+            if spec["series"] not in rows and spec["series"] in memo["good"]:
+                rows[spec["series"]] = memo["good"][spec["series"]]
+                stale.append(spec["label"])
+    info = {"code": code, "why": fred_reason_text(code, len(api_key)), "stale": stale}
+
     out = []
     hist_frames = []
     for spec in FRED_CREDIT_SPECS:
-        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={spec['series']}"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                text = resp.read().decode("utf-8")
-            lines = [ln.strip() for ln in text.splitlines()[1:] if ln.strip()]
-            valid = []
-            for ln in lines[-120:]:
-                parts = ln.split(",")
-                if len(parts) >= 2 and parts[1] not in ("", "."):
-                    raw_v = float(parts[1])
-                    bp_v = raw_v * 100.0 if raw_v < 50.0 else raw_v
-                    valid.append((parts[0], bp_v))
-            if not valid:
-                raise ValueError("empty")
+        valid = rows.get(spec["series"])
+        base = {
+            "key": spec["key"],
+            "series": spec["series"],
+            "label": spec["label"],
+            "role": spec["role"],
+            "lt_avg": spec["lt_avg"],
+            "rule": spec["rule"],
+            "is_fred": True,
+        }
+        if not valid:
+            out.append({**base, "ok": False, "status": "⚪ 확인 못함", "level": 0})
+            continue
 
-            last_date, bp_val = valid[-1]
-            bp_prev = valid[-2][1] if len(valid) >= 2 else bp_val
-            bp_1m = valid[-21][1] if len(valid) >= 21 else valid[0][1]
-            bp_diff_1d = bp_val - bp_prev
-            bp_diff_1m = bp_val - bp_1m
-            vs_avg = bp_val - spec["lt_avg"]
-
-            if bp_val >= spec["danger"]:
-                status, level = "🔴 위험", 2
-            elif bp_val >= spec["warn"]:
-                status, level = "🟠 경계", 1
-            else:
-                status, level = "🟢 안정", 0
-
-            out.append({
-                "key": spec["key"],
-                "series": spec["series"],
-                "label": spec["label"],
-                "role": spec["role"],
-                "ok": True,
-                "val": bp_val,
-                "val_str": f"{bp_val:,.0f}bp",
-                "chg_str": f"{bp_diff_1d:+.0f}bp",
-                "chg_1m": bp_diff_1m,
-                "chg_1m_str": f"{bp_diff_1m:+.0f}bp",
-                "lt_avg": spec["lt_avg"],
-                "vs_avg": vs_avg,
-                "status": status,
-                "level": level,
-                "rule": spec["rule"],
-                "last_date": last_date,
-                "is_fred": True,
-            })
-            df_s = pd.DataFrame(valid[-90:], columns=["date", spec["key"]])
-            hist_frames.append(df_s)
-        except Exception:
-            out.append({
-                "key": spec["key"],
-                "series": spec["series"],
-                "label": spec["label"],
-                "role": spec["role"],
-                "ok": False,
-                "status": "⚪ 확인 못함",
-                "level": 0,
-                "lt_avg": spec["lt_avg"],
-                "rule": spec["rule"],
-                "is_fred": True,
-            })
+        last_date, bp_val = valid[-1]
+        bp_prev = valid[-2][1] if len(valid) >= 2 else bp_val
+        bp_1m = valid[-21][1] if len(valid) >= 21 else valid[0][1]
+        bp_diff_1m = bp_val - bp_1m
+        if bp_val >= spec["danger"]:
+            status, level = "🔴 위험", 2
+        elif bp_val >= spec["warn"]:
+            status, level = "🟠 경계", 1
+        else:
+            status, level = "🟢 안정", 0
+        out.append({
+            **base,
+            "ok": True,
+            "val": bp_val,
+            "val_str": f"{bp_val:,.0f}bp",
+            "chg_str": f"{bp_val - bp_prev:+.0f}bp",
+            "chg_1m": bp_diff_1m,
+            "chg_1m_str": f"{bp_diff_1m:+.0f}bp",
+            "vs_avg": bp_val - spec["lt_avg"],
+            "status": status,
+            "level": level,
+            "last_date": last_date,
+        })
+        hist_frames.append(pd.DataFrame(valid[-90:], columns=["date", spec["key"]]))
 
     merged = pd.DataFrame()
     for df_s in hist_frames:
         merged = df_s if merged.empty else pd.merge(merged, df_s, on="date", how="outer")
     if not merged.empty:
         merged = merged.sort_values("date").reset_index(drop=True)
-    return out, merged
+    return out, merged, info
 
 
-def analyze_credit_spreads(credits: list[dict], spx_chg: float | None = None, us10y_val: float | None = None, us10y_chg: float | None = None) -> dict:
+def analyze_credit_spreads(credits: list[dict], spx_chg: float | None = None, us10y_val: float | None = None, us10y_chg: float | None = None, fred_why: str = "") -> dict:
     """
     단순 수치 나열을 넘어 3단 방화벽(HY -> Single-B -> CCC) 기반 신용 국면 정밀 진단 생성.
     """
@@ -336,7 +464,7 @@ def analyze_credit_spreads(credits: list[dict], spx_chg: float | None = None, us
             "regime": "⚪ 신용 데이터 확인 못함",
             "level": 0,
             "headline": "FRED 공식 신용 스프레드 데이터를 불러오지 못해 신용 국면 진단을 보류했습니다.",
-            "firewall_txt": "잠시 후 상단 [새로고침]을 눌러 다시 확인하세요.",
+            "firewall_txt": f"**이유:** {fred_why}" if fred_why else "잠시 후 상단 [새로고침]을 눌러 다시 확인하세요.",
             "trend_txt": "",
             "divergence_txt": "",
             "action_txt": "신용 데이터 확인 전까지 레버리지·고위험 채무 기업 추격 매수 자제.",
@@ -361,6 +489,22 @@ def analyze_credit_spreads(credits: list[dict], spx_chg: float | None = None, us
         or (ccc_v is not None and ccc_v >= 1200.0)
         or (sb_v is not None and sb_v >= 430.0)
     )
+
+    not_got = [c["label"] for c in credits if not c.get("ok")]
+    if not_got and not system_contagion and not ccc_extreme:
+        got_txt = " · ".join(f"{c['label']} **{c['val_str']}** ({c['status']})" for c in credits if c.get("ok"))
+        return {
+            "ok": False,
+            "regime": "⚪ 일부만 받아 국면 판단 보류",
+            "level": 0,
+            "headline": f"받은 값: {got_txt}. {', '.join(not_got)} 값이 없어 전체 신용 국면은 판단하지 않았습니다.",
+            "firewall_txt": f"**이유:** {fred_why}" if fred_why else "",
+            "trend_txt": "",
+            "divergence_txt": "",
+            "action_txt": "빠진 값까지 확인한 뒤 판단하세요.",
+            "gap_bp": gap_bp,
+            "last_date": next((c["last_date"] for c in credits if c.get("ok")), ""),
+        }
 
     if system_contagion:
         regime = "🔴 전이 경보 (중위권·시스템 확산)"
@@ -436,6 +580,8 @@ def analyze_credit_spreads(credits: list[dict], spx_chg: float | None = None, us
     if ccc:
         dir_ccc = "확대(악화)" if ccc_1m >= 40 else ("축소(진정)" if ccc_1m <= -40 else "고착/횡보")
         trend_parts.append(f"CCC **{ccc['chg_1m_str']}** ({dir_ccc})")
+    if not_got:
+        trend_parts.append(f"⚪ 못 받은 항목: {', '.join(not_got)}")
     trend_txt = " · ".join(trend_parts)
 
     div_notes = []
@@ -482,14 +628,15 @@ def build_credit_trend_chart(hist_df: pd.DataFrame):
 
     fig.add_hline(y=450, line_dash="dash", line_color="rgba(56,189,248,0.5)", annotation_text="HY 위험 450bp", secondary_y=False)
     fig.update_layout(
-        title="최근 90거래일 신용 스프레드 추이 (좌: HY·Single-B / 우: CCC)",
-        height=280,
+        title="최근 90거래일 신용 스프레드 추이",
+        height=350,
         margin=dict(l=10, r=10, t=42, b=15),
-        legend=dict(orientation="h", y=1.12),
+        legend=dict(orientation="h", y=-0.24, yanchor="top"),
         template="plotly_dark",
+        dragmode=False,
     )
-    fig.update_yaxes(title_text="HY / Single-B (bp)", secondary_y=False)
-    fig.update_yaxes(title_text="CCC (bp)", secondary_y=True)
+    fig.update_yaxes(title_text="HY / Single-B (bp)", tickformat=",.0f", secondary_y=False)
+    fig.update_yaxes(title_text="CCC (bp)", tickformat=",.0f", secondary_y=True)
     return fig
 
 
@@ -1925,7 +2072,7 @@ def render_macro_cards_html(items: list[dict]) -> str:
 
 
 def render_credit_analysis_html(credit_diag: dict) -> str:
-    bcol = {0: "#22c55e", 1: "#f59e0b", 2: "#ef4444"}.get(credit_diag.get("level", 0), "#475569")
+    bcol = {0: "#22c55e", 1: "#f59e0b", 2: "#ef4444"}.get(credit_diag.get("level", 0), "#475569") if credit_diag.get("ok") else "#475569"
     dt_str = f" · FRED 기준 {credit_diag['last_date']}" if credit_diag.get("last_date") else ""
     div_block = (
         f'<div style="margin-top:6px; padding:7px 9px; background:#1e293b; border-radius:8px; font-size:12.5px; color:#fde68a;">'
@@ -1948,6 +2095,25 @@ def render_credit_analysis_html(credit_diag: dict) -> str:
         f'🧭 <b>실전 대응 기준:</b> {md_bold_to_html(credit_diag["action_txt"])}</div>'
         f'</div>'
     )
+
+
+def show_fred_status(info: dict):
+    """신용 스프레드 아래에 키 넣는 법 · 실패 이유 · 출처 고지를 보여 준다."""
+    code = info.get("code", "")
+    if code in FRED_KEY_PROBLEMS:
+        st.info(
+            "🔑 **FRED 무료 키 넣는 법 (처음 한 번만)**\n\n"
+            f"1. [FRED 키 페이지]({FRED_KEY_PAGE})에서 가입·로그인한 뒤 **Request API Key**를 눌러 32자 키를 복사합니다.\n"
+            "2. [Streamlit 관리 화면](https://share.streamlit.io)에서 내 앱 옆 **⋮ → Settings → Secrets**를 열고, 맨 윗줄에 "
+            "`fred_api_key = \"복사한 키\"`를 넣은 뒤 **Save**를 누릅니다.\n"
+            "3. 1분쯤 뒤 맨 위 **🔄 새로고침**을 누릅니다.\n\n"
+            "키는 GitHub나 채팅방에 올리지 마세요."
+        )
+    elif info.get("stale"):
+        st.caption(f"⚠️ 방금 조회에 실패해 마지막으로 받은 값을 보여 줍니다 ({', '.join(info['stale'])}). {info['why']}")
+    if code:
+        st.caption(f"🔧 진단: {APP_VERSION} · FRED {code}")
+    st.caption(f"출처: ICE Data Indices, LLC (FRED 경유) · {FRED_NOTICE}")
 
 
 def render_code_wrapped(text: str):
@@ -1978,6 +2144,7 @@ h1, h2 = st.columns([4, 1])
 h1.title("🗺️ 미국주식 쉬운 가격 지도")
 if h2.button("🔄 새로고침", use_container_width=True):
     st.cache_data.clear()
+    _fred_memory()["fail_code"] = ""
     st.session_state.pop("_ticker_meta_cache", None)
     st.session_state.pop("_opt_horizon_cache", None)
     if st.session_state.live_scan_done:
@@ -1999,7 +2166,7 @@ now_kst_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
 if menu != "📅 주요일정":
     price_map = fetch_all_market_prices(tuple(watch_tickers))
     macro_data = parse_macro_from_batch(price_map)
-    credit_data, credit_hist_df = fetch_fred_credit_spreads()
+    credit_data, credit_hist_df, fred_info = fetch_fred_credit_spreads()
     all_risk_indicators = macro_data + credit_data
 
     spx_p = price_map.get("^GSPC") or price_map.get("SPY")
@@ -2009,6 +2176,7 @@ if menu != "📅 주요일정":
         spx_chg=spx_p["chg_pct"] if isinstance(spx_p, dict) else None,
         us10y_val=us10y_item["val"] if us10y_item else None,
         us10y_chg=us10y_item["chg_pct"] if us10y_item else None,
+        fred_why=fred_info["why"],
     )
 
     do_force = bool(st.session_state.force_core_rescan)
@@ -2128,6 +2296,7 @@ if menu == "📰 브리핑":
         )
         st.markdown("##### 💳 신용 스프레드 3단 방화벽 진단 (FRED)")
         st.markdown(render_credit_analysis_html(credit_diag), unsafe_allow_html=True)
+        show_fred_status(fred_info)
         st.stop()
 
     st.markdown(
@@ -2156,7 +2325,8 @@ if menu == "📰 브리핑":
     st.markdown(render_macro_cards_html(credit_data), unsafe_allow_html=True)
 
     if not credit_hist_df.empty and len(credit_hist_df) >= 5:
-        st.plotly_chart(build_credit_trend_chart(credit_hist_df), use_container_width=True)
+        st.plotly_chart(build_credit_trend_chart(credit_hist_df), use_container_width=True, config={"displayModeBar": False})
+    show_fred_status(fred_info)
 
     with st.expander("📖 신용 스프레드 10초 읽는 법 (왜 HY·Single-B·CCC를 같이 보나?)", expanded=False):
         st.markdown(
@@ -2671,3 +2841,4 @@ elif menu == "📅 주요일정":
             )
     else:
         st.info("선택한 조건에 맞는 일정이 없습니다.")
+
