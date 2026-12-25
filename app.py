@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v7.5.2"
+APP_VERSION = "v8.0"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -2653,6 +2653,132 @@ NEWS_WHY_NOT = {
 }
 
 
+# ==================== 종합 분석: 뉴스 + 시장 숫자 + 신용 스프레드를 한 결론으로 ====================
+# S&P 500이 200일선에서 얼마나 떨어져 있나 × 하이일드(HY) 스프레드가 한 달 새 벌어졌나
+#   → 그 뒤 석 달(63거래일) 안에 S&P 500이 10% 넘게 빠진 적이 100번 중 몇 번인가 (2007-11–2026-09, 4,737거래일)
+# FRED는 최근 3년만 공개해서 신용은 채권 ETF(HYG÷IEI)의 4주 움직임으로 대신 셌다. 최근 3년은 실제 값과 93% 일치했다.
+DROP_ODDS = {"위": {False: 9, True: 14, None: 10}, "중간": {False: 22, True: 49, None: 35}, "아래": {False: 39, True: 39, None: 39}}
+DROP_USUAL = 18                     # 조건 없이 모든 날
+LINE_BAND = 2.0                     # 200일선 위아래 2% 안이면 갈림길
+HY_WIDER = 15.0                     # HY가 한 달 새 15bp 넘게 벌어지면 '나빠지는 중' (신용 진단의 '확대'와 같은 기준)
+BIG_FALL, BIG_FALL_ODDS = -1.5, 18  # 초록불 조건이어도 하루에 1.5% 넘게 빠진 날은 9번이 아니라 18번
+CREDIT_OLD_DAYS = 10                # 신용 값이 이보다 오래되면 쓰지 않는다
+CREDIT_NEWS = r"신용(?!\s?카드)|부실|부도|파산|디폴트|회사채|사모\s?대출|자금\s?(?:난|경색)"
+
+
+def _credit_line(credits: list[dict], price_day: str) -> tuple[str, dict | None]:
+    """신용 스프레드 세 가지를 두 문장으로. 뒤의 값은 판정에 쓸 HY (없거나 오래됐으면 None)."""
+    got = {c["key"]: c for c in credits if c.get("ok")}
+    hy, mid, low = got.get("HY_OAS"), got.get("B_OAS"), got.get("CCC_OAS")
+    if not hy:
+        return "값을 받지 못해 빼고 봤습니다.", None
+    day = f"{int(hy['last_date'][5:7])}/{int(hy['last_date'][8:10])}"
+    if (date.fromisoformat(price_day) - date.fromisoformat(hy["last_date"])).days > CREDIT_OLD_DAYS:
+        return f"값이 {day}에서 멈춰 있어 빼고 봤습니다.", None
+    move, line = hy["chg_1m"], {1: "경계선", 2: "위험선"}
+    text = f"HY 스프레드({hy['val_str']})는 한 달 새 "
+    text += f"거의 그대로입니다({move:+.0f}bp)." if abs(move) < HY_WIDER else f"{abs(move):.0f}bp {'벌어졌' if move > 0 else '줄었'}습니다."
+    if mid and low:
+        weak, middle = f"가장 약한 회사(CCC {low['val_str']}, 한 달 {low['chg_1m']:+.0f}bp)", f"중간 등급(Single-B {mid['val_str']})"
+        if mid["level"]:
+            text += f" {middle}까지 {line[mid['level']]} 위라, 약한 회사만의 문제가 아닙니다."
+        elif low["level"]:
+            who = f"HY와 {weak} 모두" if hy["level"] == low["level"] else f"{weak}는"
+            text += f" {who} {line[low['level']]} 위지만, {middle}까지 번지지는 않았습니다."
+        elif hy["level"]:
+            text += f" 수준은 {line[hy['level']]} 위입니다."
+        else:
+            text += f" {weak}까지 모두 안정 구간입니다."
+    return f"{text} ({day} 기준)", hy
+
+
+def combine_view(spx: dict, q_alarm: tuple, credits: list[dict], news: dict) -> dict:
+    """뉴스·시장·신용을 한 결론으로 묶는다. 색은 과거 기록(DROP_ODDS)으로만 정하고, 뉴스는 왜 움직였는지 설명하는 데 쓴다."""
+    chg, line = spx["chg_pct"], spx["sma200"]
+    credit, hy = _credit_line(credits, spx["last_date"])
+    move = hy["chg_1m"] if hy else None
+    wider = None if move is None else move >= HY_WIDER
+    state = "" if move is None else "나빠지는 중" if wider else "나아지는 중" if move <= -HY_WIDER else "그대로"
+
+    # ① 뉴스·주가·신용이 서로 맞는지
+    why = news.get("why") or []
+    tone = 0 if not why or news.get("mixed") or why[0]["conn"] in ("속", "앞두고") else _tone(why[0]["why"]) or why[0]["side"]
+    names = {"HY_OAS": "HY", "B_OAS": "Single-B", "CCC_OAS": "CCC"}
+    over = [(names[s["key"]], s["danger"]) for s in FRED_CREDIT_SPECS for c in credits if hy and c.get("ok") and c["key"] == s["key"] and c["level"] == 2]
+    calm = "수준 자체는 위험선 위입니다." if over else "기업 부도 걱정으로 번진 흔적은 없습니다."
+    if abs(chg) < 0.15:
+        lead = "주가는 거의 제자리였"
+        fit = {"": "습니다.", "나아지는 중": "고 신용은 나아지는 중입니다.", "그대로": "고 신용도 그대로입니다.",
+               "나빠지는 중": "지만 신용은 나빠지는 중입니다. 채권 쪽이 먼저 조심하고 있습니다."}[state]
+    else:
+        lead = f"주가가 {'올랐' if chg > 0 else '내렸'}"
+        if tone:
+            lead = f"{'좋은' if tone > 0 else '나쁜'} 소식에{'' if tone * chg > 0 else '도'} {lead}"
+        if chg > 0:
+            fit = {"": "습니다.",
+                   "나아지는 중": "고 신용도 나아지는 중이라, " + ("시장이 악재를 버텨 내고 있습니다." if tone < 0 else "좋은 신호가 겹쳤습니다."),
+                   "그대로": "고 신용은 그대로입니다. " + ("악재가 신용까지 번지지는 않았습니다." if tone < 0 else "서로 어긋나는 곳은 없습니다."),
+                   "나빠지는 중": "지만 신용은 나빠지는 중입니다. 채권 쪽은 아직 안심하지 않고 있습니다."}[state]
+        else:
+            fit = {"": "습니다.",
+                   "나아지는 중": f"지만 신용은 나아지는 중입니다. {calm}",
+                   "그대로": f"지만 신용은 그대로입니다. {calm}",
+                   "나빠지는 중": "고 신용도 나빠지는 중이라, " + ("호재도 힘을 쓰지 못하고 있습니다." if tone > 0 else "나쁜 신호가 겹쳤습니다.")}[state]
+    body = [lead + fit]
+    if hy and not wider and chg <= -1.0 and hy["last_date"] < spx["last_date"]:
+        body.append("신용 값은 하루 이틀 늦게 나와, 이날 충격은 아직 안 들어 있습니다.")
+    if hy and tone < 0 and re.search(CREDIT_NEWS, why[0]["why"]):
+        credit += " 언론이 말한 신용 걱정은 이 숫자에" + ("도 보입니다." if wider else " 아직 보이지 않습니다.")
+    if not line:
+        return {"light": "⚪", "head": "⚪ 200일선을 계산하지 못해 색을 정하지 않음", "body": " ".join(body), "credit": credit, "flip": ""}
+
+    # ② 200일선과의 거리 × 신용 방향 → 과거 기록 → 색
+    gap = (spx["val"] / line - 1) * 100
+    where = "위" if gap >= LINE_BAND else "아래" if gap <= -LINE_BAND else "중간"
+    odds = DROP_ODDS[where][wider]
+    light = "⚪" if where == "중간" and wider is None else "🟢" if odds <= 10 else "🟡" if odds <= 30 else "🔴"
+    spot = {"위": f"200일선보다 {gap:.1f}% 위에 있습니다.", "중간": f"200일선에 걸쳐 있습니다({gap:+.1f}%).", "아래": f"200일선보다 {-gap:.1f}% 아래에 있습니다."}[where]
+    link = "그래도 " if light == "🟢" and (chg <= -0.15 or wider) else "다만 " if light != "🟢" and chg > -0.15 and not wider else ""
+    usual = f"평소 {DROP_USUAL}번" + (f", 신용이 안 나빠졌으면 {DROP_ODDS[where][False]}번" if wider and where != "아래" else "")
+    body.append(f"{link}S&P 500은 {spot} {'주가와 신용이' if hy else '주가가'} 이랬던 날 뒤, 석 달 안에 10% 넘게 빠진 적은 과거 100번 중 {odds}번입니다({usual}).")
+
+    # ③ 초록불이어도 당장 조심할 일이 있으면 한 단계 낮춘다
+    alarms = [("하루 낙폭이 큼", f"하루에 1.5% 넘게 빠진 날은 {BIG_FALL_ODDS}번으로 늘어", "낙폭이 잦아듦")] if chg <= BIG_FALL else []
+    alarms += [q_alarm] if q_alarm else []
+    alarms += [("신용 수준은 위험선 위", f"{n} 스프레드가 위험선({t:,.0f}bp) 위라", f"{n} {t:,.0f}bp 아래로 내려옴") for n, t in over]
+    alarm = alarms[0] if light == "🟢" and alarms else ()
+    if alarm:
+        light = "🟡"
+        body.append(f"다만 {alarm[1]} 한 단계 낮춰 봅니다.")
+    body.append({"🟢": "한꺼번에 따라 사기보다 계획대로 나눠 사는 쪽이 부담이 적은 구간입니다.",
+                 "🟡": "새로 산다면 금액을 줄여 나누는 편이 낫습니다.",
+                 "🔴": "팔라는 뜻은 아니지만 크게 흔들리기 쉬운 때라, 한꺼번에 사지 말고 현금을 남겨 두는 편이 낫습니다.",
+                 "⚪": f"신용이 나빠지지 않았으면 {DROP_ODDS[where][False]}번, 나빠지는 중이면 {DROP_ODDS[where][True]}번이라, 신용 값을 받아야 색을 정할 수 있습니다."}[light])
+
+    flow = {"위": "오르는 흐름", "중간": "200일선 갈림길", "아래": "내리는 흐름"}[where]
+    also = "도" if (where, state) in (("위", "나아지는 중"), ("아래", "나빠지는 중")) else "은"
+    head = f"{light} {flow}, " + (alarm[0] if alarm else f"신용{also} {state}" if state else "신용 값은 빠짐")
+
+    # ④ 색이 바뀌는 조건
+    name = "S&P 500" if spx.get("symbol", "^GSPC") == "^GSPC" else spx["symbol"]
+    high, low, now = f"{name} {line * (1 + LINE_BAND / 100):,.0f}(200일선 +2%)", f"{line * (1 - LINE_BAND / 100):,.0f}(200일선 -2%)", f"지금 {move:+.0f}bp" if hy else ""
+    worse, better = f"HY 한 달 변화 +15bp 이상({now})", f"HY 한 달 변화 +15bp 미만({now})"
+    flip = {
+        ("위", False): f"🟡 {high} 아래로 내려오거나 {worse}",
+        ("위", True): f"🟢 {better} · 🔴 {high} 아래로 내려옴",
+        ("위", None): f"⚪ {high} 아래로 내려옴",
+        ("중간", False): f"🟢 {high} 위로 올라섬 · 🔴 {low} 아래로 내려가거나 {worse}",
+        ("중간", True): f"🟡 {better} 또는 {high} 위로 올라섬",
+        ("중간", None): "신용 값이 들어오면 정해짐",
+        ("아래", False): f"🟡 {name} {low} 위로 올라섬",
+        ("아래", True): f"🟡 {name} {low} 위로 올라서고 {better}",
+        ("아래", None): f"{name} {low} 위로 올라섬",
+    }[(where, wider)]
+    if alarm:
+        flip = f"🟢 {' + '.join(a[2] for a in alarms)}"
+    return {"light": light, "head": head, "body": " ".join(body), "credit": credit, "flip": flip}
+
+
 # ==================== 그날 장 자동 분석 요약 엔진 ====================
 def generate_daily_analysis(
     indices: list[dict],
@@ -2664,6 +2790,7 @@ def generate_daily_analysis(
     price_map: dict,
     cal_rows: list[dict],
     day_news: dict | None = None,
+    credits: list[dict] | None = None,
 ) -> dict:
     idx_map = {x["key"]: x for x in indices if x.get("ok")}
     mac_map = {m["key"]: m for m in macros if m.get("ok")}
@@ -2703,20 +2830,11 @@ def generate_daily_analysis(
 
     spx_chg = spx["chg_pct"]
     sox_chg = sox["chg_pct"] if sox else 0.0
-    spx_below_both = False
+    spx_spot = ""
     if spx["sma50"] and spx["sma200"]:
-        rec_50 = spx["prev_sma50"] and spx["prev"] < spx["prev_sma50"] and spx["val"] >= spx["sma50"]
-        rec_200 = spx["prev_sma200"] and spx["prev"] < spx["prev_sma200"] and spx["val"] >= spx["sma200"]
-        spx_below_both = spx["val"] < spx["sma50"] and spx["val"] < spx["sma200"]
-        if rec_50 and rec_200:
-            spx_note = "S&P 500이 50일선·200일선을 동시에 회복"
-        elif spx["val"] >= spx["sma50"] and spx["val"] >= spx["sma200"]:
-            spx_note = "S&P 500이 50일선·200일선 위를 유지"
-        else:
-            spx_note = "S&P 500이 50일선·200일선 사이에서 방향을 탐색"
-    else:
-        spx_note = f"S&P 500이 {spx_chg:+.2f}% 마감"
-    spx_weak_lead = f"S&P 500은 {spx_chg:+.2f}% 움직였지만 아직 50일선·200일선 아래이고, "
+        above = (spx["val"] >= spx["sma50"], spx["val"] >= spx["sma200"])
+        was = (not spx["prev_sma50"] or spx["prev"] >= spx["prev_sma50"], not spx["prev_sma200"] or spx["prev"] >= spx["prev_sma200"])
+        spx_spot = "동시에 되찾았" if all(above) and not any(was) else "위에 있" if all(above) else "사이에 있" if any(above) else "아래에 있"
 
     divergences = []
     semi_div = False
@@ -2743,63 +2861,35 @@ def generate_daily_analysis(
         divergences.append(f"QQQ 주가는 올랐지만 중장기 옵션 풋 비중(P/C {q_l['oi_pc']:.2f})은 여전히 높은 상태")
 
     n_sec = len(sectors)
-    sec_scope = f"{n_sec}개 섹터 중" if n_sec == len(SECTOR_ETFS) else f"조회된 {n_sec}개 섹터 중"
-    if n_sec == 0:
-        breadth_txt = ""
-    elif len(up_sec) >= n_sec * 0.7:
-        breadth_txt = f"{sec_scope} {len(up_sec)}개 상승으로 넓은 매수가 유입되며 "
-    elif len(dn_sec) >= n_sec * 0.7:
-        breadth_txt = f"{sec_scope} {len(dn_sec)}개 하락으로 매도 우위 속에 "
-    else:
-        breadth_txt = f"업종별 엇갈린 흐름({sec_scope} {len(up_sec)}개 상승) 속에 "
-
+    q_risk, q_alarm = "", ()
     if q_floor_broken:
         q_risk = f"QQQ는 단기 바닥(${q_s['floor']:,.0f})을 이탈한 상태라 바닥 회복 여부가 우선입니다."
+        q_alarm = ("QQQ 단기 바닥은 깨짐", f"QQQ가 단기 바닥(${q_s['floor']:,.0f}) 아래라", "QQQ 단기 바닥 회복")
     elif q_below_alert:
         q_risk = f"QQQ는 하락 주의선({q_al_str})을 밑돌고 있어 변동성이 커질 수 있습니다."
-    else:
-        q_risk = ""
+        q_alarm = ("QQQ는 주의선 아래", f"QQQ가 하락 주의선({q_al_str}) 아래라", "QQQ 주의선 회복")
 
-    if spx_chg >= 0 and semi_div:
-        if spx_below_both:
-            one_liner = f"{breadth_txt}{spx_weak_lead}반도체(SOX {sox_chg:+.2f}%)도 약세로 엇박자를 냈습니다. 중기 추세 전환으로 보긴 이릅니다."
-            view = "중기 추세 전환으로 보긴 이릅니다."
-        else:
-            one_liner = f"{breadth_txt}{spx_note}했지만, 반도체(SOX {sox_chg:+.2f}%)가 약세로 엇박자를 냈습니다. 단기 반등은 유효하나 중기 추세 전환 확정으로 보긴 이릅니다."
-            view = "단기 반등은 유효하나 중기 추세 전환 확정으로 보긴 이릅니다."
-    elif -0.5 < spx_chg < 0 and semi_div:
-        one_liner = f"{breadth_txt}S&P 500은 {spx_chg:+.2f}%에 그쳤지만 반도체(SOX {sox_chg:+.2f}%)는 훨씬 크게 밀렸습니다. 지수만 보고 숨 고르기로 판단하기는 이릅니다."
-        view = "지수만 보고 숨 고르기로 판단하기는 이릅니다."
-    elif spx_chg >= 0 and rate_vix_div:
-        view = f"미국 10년 금리({us10y['val']:.2f}%) 부담이 남아 있어, 추격 매수보다 저항선 분할 대응이 유리한 구간입니다."
-        if spx_below_both:
-            one_liner = f"{breadth_txt}{spx_weak_lead}미국 10년 금리({us10y['val']:.2f}%) 부담도 남아 있습니다. 추격 매수보다 저항선 분할 대응이 유리한 구간입니다."
-        else:
-            one_liner = f"{breadth_txt}{spx_note}했으나, 미국 10년 금리({us10y['val']:.2f}%) 부담과 천장 저항이 남아 있습니다. 추격 매수보다 저항선 분할 대응이 유리한 구간입니다."
-    elif sox and spx_chg >= 0.5 and sox_chg >= 0.5:
-        view = "" if q_risk else f"QQQ 단기 천장(${q_s['ceil']:,.0f}) 2거래일 안착 여부를 확인하는 구간입니다."
-        strong_tail = "보였지만 S&P 500은 아직 50일선·200일선 아래입니다. " if spx_below_both else f"보이며 {spx_note}했습니다. "
-        one_liner = f"{breadth_txt}지수와 반도체(SOX {sox_chg:+.2f}%)가 동반 강세를 {strong_tail}" + ("" if q_risk else f"QQQ 단기 천장(${q_s['ceil']:,.0f}) 2거래일 안착 여부를 확인하는 구간입니다.")
-    elif spx_chg <= -0.5:
-        view = "" if q_risk else f"QQQ 하락 주의선({q_al_str}) 지지 여부를 최우선으로 지켜봐야 합니다."
-        one_liner = f"{breadth_txt}지수가 밀리며(S&P {spx_chg:+.2f}%) 방어 심리가 커졌습니다. " + ("" if q_risk else f"QQQ 하락 주의선({q_al_str}) 지지 여부를 최우선으로 지켜봐야 합니다.")
-    else:
-        view = "방향성이 확정되기 전까지 천장 추격은 자제하고 주요 일정 결과를 기다리는 구간입니다."
-        calm_lead = "S&P 500이 50일선·200일선 아래에 머물며" if spx_below_both else f"{spx_note}하며"
-        one_liner = f"{breadth_txt}{calm_lead} 숨 고르기 장세가 이어졌습니다. 방향성이 확정되기 전까지 천장 추격은 자제하고 주요 일정 결과를 기다리는 구간입니다."
-    one_liner = f"{one_liner.strip()} {q_risk}".strip()
-
+    # ---- 뉴스 한 줄 · 시장 한 줄 · 신용까지 묶은 결론 ----
     news = digest_news(day_news["items"], spx_chg, sox_chg if sox else None, day_news["start"]) if day_news else {}
     y_now = us10y["val"] if us10y else None
     y_prev = y_now / (1 + us10y["chg_pct"] / 100) if us10y else None
     news_part = news_comment(news, spx_chg, sox_chg if sox else None, q_chg, y_prev, y_now, brent["chg_pct"] if brent else None)
-    num_part = ""
-    if news_part:
-        many = max(len(up_sec), len(dn_sec))
-        bits = [(f"{n_sec}개 섹터가 모두 " if many == n_sec else f"{sec_scope} {many}개가 ") + ("올랐" if len(up_sec) >= len(dn_sec) else "내렸")] if n_sec else []
-        if spx["sma50"] and spx["sma200"]:
-            bits.append("S&P 500은 50일선·200일선을 동시에 되찾았" if "동시에" in spx_note else f"S&P 500은 50일선·200일선 {'아래' if spx_below_both else '위' if '위를' in spx_note else '사이'}에 있")
-        num_part = " ".join(x for x in ("고, ".join(bits) + "습니다." if bits else "", view, q_risk) if x)
+    many = max(len(up_sec), len(dn_sec))
+    sec_scope = f"{'' if n_sec == len(SECTOR_ETFS) else '조회된 '}{n_sec}개 섹터"
+    moved = "" if news_part else f"S&P 500이 {abs(spx_chg):.2f}% {'올랐' if spx_chg >= 0 else '내렸'}습니다."
+    bits = []
+    if n_sec:
+        bits.append((f"{sec_scope}가 모두 " if many == n_sec else f"{sec_scope} 중 {many}개가 ") + ("올랐" if len(up_sec) >= len(dn_sec) else "내렸"))
+    if spx_spot:
+        bits.append(f"S&P 500은 50일선·200일선{'을' if '되찾' in spx_spot else ''} {spx_spot}")
+    load = ["QQQ 200일선 아래"] if q_sma200 and q_spot < q_sma200 and spx["sma200"] and spx["val"] >= spx["sma200"] else []
+    load += [f"미국 10년 금리 {us10y['val']:.2f}%"] if us10y and us10y["val"] >= 4.9 else []
+    load += [f"유가 ${brent['val']:.0f}"] if brent and brent["val"] >= 85 else []
+    load += [f"공포지수 {vix['val']:.0f}"] if vix and vix["val"] >= 20 else []
+    load += [f"반도체 약세(SOX {sox_chg:+.2f}%)"] if semi_div and "SOX" not in news_part else []
+    market = "고, ".join(bits) + "습니다." if bits else ""
+    market = " ".join(x for x in (moved, market, f"부담은 {', '.join(load)}입니다." if load else "", q_risk) if x)
+    view = combine_view(spx, q_alarm, credits or [], news)
 
     if q_floor_broken:
         base_case = f"QQQ가 단기 바닥(${q_s['floor']:,.0f})을 이탈한 상태로, 바닥 회복 여부 확인이 우선."
@@ -2827,14 +2917,10 @@ def generate_daily_analysis(
     flip_conds = []
     if q_sma200:
         flip_conds.append(f"QQQ 200일선(${q_sma200:,.1f}) {'회복' if q_spot < q_sma200 else '이탈'}")
-    if spx["sma200"]:
-        flip_conds.append(f"S&P 500 200일선({spx['sma200']:,.0f}) {'재이탈' if spx['val'] >= spx['sma200'] else '회복'}")
     if us10y:
         flip_conds.append("미 10년 금리 5.0% 아래 이틀 연속 마감" if us10y["val"] >= 4.95 else "미 10년 금리 5.0% 재돌파 여부")
     if q_al is not None:
         flip_conds.append(f"QQQ 주의선(${q_al:,.1f}) {'회복' if q_below_alert else '방어'} 여부")
-    if credit_diag.get("ok"):
-        flip_conds.append("HY 350bp 하회·CCC 1,200bp 이하 진정 vs HY 450bp 돌파 여부")
 
     above_all, between_ma, below_all, short_only = [], [], [], []
     for sym in watch_tickers:
@@ -2855,10 +2941,10 @@ def generate_daily_analysis(
         "missing": missing,
         "n_sec": n_sec,
         "can_judge_div": bool(sox and vix and us10y),
-        "one_liner": one_liner,
+        "view": view,
         "news": news,
         "news_part": news_part,
-        "num_part": num_part,
+        "market": market,
         "base_case": base_case,
         "bear_case": bear_case,
         "flip_conds": " · ".join(flip_conds),
@@ -2983,10 +3069,12 @@ def build_structured_briefing(
         f"📌 [미국장 마감 데이터 자동 브리핑 | 정규장 기준: {price_date} (시간외 미반영 · 15분 지연)]",
         f"   옵션 기준: {opt_source_str} | 생성: {now_str}",
         "",
-        *(["■ 자동 코멘트 (뉴스가 꼽은 이유 + 숫자 확인, 원인 확정 아님)", analysis["news_part"], analysis["num_part"]] if analysis["news_part"]
-          else ["■ 자동 코멘트 (가격·섹터·금리 조합, 뉴스 원인 아님)", analysis["one_liner"]]),
+        f"■ 종합 분석: {analysis['view']['head']}",
+        analysis["view"]["body"],
+        *[f"· {name}: {text}" for name, text in (("뉴스", analysis["news_part"]), ("시장", analysis["market"]), ("신용", analysis["view"]["credit"])) if text],
         *[f"· 기사: {i['tag']}{i['title']} ({i['src']}) {i['link']}" for i in news_links(analysis["news"])],
         "",
+        *([f"· 색이 바뀌는 조건: {analysis['view']['flip']}"] if analysis["view"]["flip"] else []),
         f"· 기본 시나리오: {analysis['base_case']}",
         f"· 반대 시나리오: {analysis['bear_case']}",
         f"· 판단 바꿀 조건: {analysis['flip_conds']}",
@@ -3001,7 +3089,7 @@ def build_structured_briefing(
         f"■ 2. 신용 스프레드 정밀 진단 ({credit_diag['regime']})",
         " · 3단 방화벽(FRED): " + (" / ".join([f"{c['status']} {c['label']} {c['val_str']}(1개월 {c['chg_1m_str']})" for c in valid_crd]) if valid_crd else "확인 못함"),
         f" · 진단: {credit_diag['headline'].replace('**', '')}",
-        f" · 대응: {credit_diag['action_txt'].replace('**', '')}",
+        f" · 신용만 봤을 때 대응: {credit_diag['action_txt'].replace('**', '')}",
         "",
         "■ 3. 업종 강약 & 핵심 엇박자",
         f" · 조회된 {analysis['n_sec']}개 섹터 중 {analysis['up_cnt']}개 상승 · {analysis['dn_cnt']}개 하락",
@@ -3098,7 +3186,7 @@ def render_credit_analysis_html(credit_diag: dict) -> str:
         f'{trend_block}'
         f'{div_block}'
         f'<div style="margin-top:7px; padding-top:7px; border-top:1px solid #334155; font-size:12.5px; color:#e2e8f0;">'
-        f'🧭 <b>실전 대응 기준:</b> {md_bold_to_html(credit_diag["action_txt"])}</div>'
+        f'🧭 <b>신용만 봤을 때 대응:</b> {md_bold_to_html(credit_diag["action_txt"])}</div>'
         f'</div>'
     )
 
@@ -4327,7 +4415,7 @@ if menu == "📰 브리핑":
 
     with st.spinner("📰 마감 기사를 찾는 중입니다…"):
         day_news = fetch_market_news(price_date)
-    analysis = generate_daily_analysis(indices, macro_data, credit_diag, sectors, core_data, watch_tickers, price_map, cal_rows, day_news)
+    analysis = generate_daily_analysis(indices, macro_data, credit_diag, sectors, core_data, watch_tickers, price_map, cal_rows, day_news, credit_data)
 
     if not analysis["ok"]:
         st.error(
@@ -4343,31 +4431,52 @@ if menu == "📰 브리핑":
         show_fred_status(fred_info)
         st.stop()
 
-    if analysis["news_part"]:
-        box_name = "뉴스 이유 + 숫자 확인"
-        box_body = f'<div>{html.escape(analysis["news_part"])}</div><div style="margin-top:6px;">{html.escape(analysis["num_part"])}</div>'
-        box_note = "이유는 위 기사 제목에서 뽑았고, 그날 숫자와 맞는지는 앱이 맞춰 봤습니다. 원인이 확정됐다는 뜻은 아닙니다."
-    else:
-        box_name = "가격/섹터/금리 조합"
-        box_body = f'<div>{html.escape(analysis["one_liner"])}</div>'
-        box_note = f'{NEWS_WHY_NOT[day_news["state"]]}, 지수·섹터·금리 숫자만으로 만든 참고 요약입니다.' + (" 15분쯤 뒤에 다시 열면 기사가 붙습니다." if day_news["state"] == "wait" else "")
+    view = analysis["view"]
+    no_news = "" if analysis["news_part"] else f'{NEWS_WHY_NOT[day_news["state"]]} 뉴스는 빼고 봤습니다.' + (" 15분쯤 뒤에 다시 열면 기사가 붙습니다." if day_news["state"] == "wait" else "")
+    box_rows = "".join(
+        f'<div style="margin-top:7px;">{icon} <b style="color:#7dd3fc;">{name}</b> {html.escape(text)}</div>'
+        for icon, name, text in (("📰", "뉴스", analysis["news_part"] or no_news), ("📊", "시장", analysis["market"]), ("💳", "신용", view["credit"])) if text
+    )
     box_links = "".join(
         f'<div>📰 {i["tag"]}<a href="{html.escape(i["link"])}" target="_blank" rel="noopener" style="color:#7dd3fc; text-decoration:none;">{html.escape(i["title"])} ↗</a> '
         f'<span style="color:#94a3b8;">({i["src"]} {kst_text(i["ts"], "%m/%d %H:%M")})</span></div>'
         for i in news_links(analysis["news"])
     )
+    box_color = {"🟢": "#22c55e", "🟡": "#facc15", "🔴": "#ef4444"}.get(view["light"], "#94a3b8")
     st.markdown(
-        f'<div class="conclusion-box">'
+        f'<div class="conclusion-box" style="border-left-color:{box_color};">'
         f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">'
-        f'🤖 자동 코멘트 ({html.escape(price_date)} 정규장 · {box_name})</div>'
-        f'{box_body}'
+        f'🧩 종합 분석 ({html.escape(price_date)} 정규장 · 뉴스 + 시장 + 신용)</div>'
+        f'<div style="font-size:17px; font-weight:800; line-height:1.45; margin-bottom:5px;">{html.escape(view["head"])}</div>'
+        f'<div>{html.escape(view["body"])}</div>'
+        f'<div style="margin-top:9px; padding-top:3px; border-top:1px solid #334155; font-size:13.5px; line-height:1.6;">{box_rows}</div>'
         f'<div style="font-size:12px; margin-top:8px; line-height:1.55;">{box_links}</div>'
-        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ {box_note}</div>'
+        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ 색은 2007–2026년 기록으로 정하고, 뉴스 이유는 기사 제목에서 뽑았습니다. 앞날을 맞힌다는 뜻은 아닙니다.</div>'
         f'</div>',
         unsafe_allow_html=True,
     )
+    with st.expander("📖 종합 분석 색은 이렇게 정합니다", expanded=False):
+        odds_row = lambda k: " | ".join(f"{'🟢' if DROP_ODDS[k][w] <= 10 else '🟡' if DROP_ODDS[k][w] <= 30 else '🔴'} {DROP_ODDS[k][w]}번" for w in (False, True))
+        st.markdown(
+            f"""
+            S&P 500이 **석 달 안에 10% 넘게 빠진 적이 100번 중 몇 번**이었는지로 정합니다. 평소는 {DROP_USUAL}번입니다(2007-11–2026-09, 4,737거래일).
+
+            | S&P 500 위치 | 신용이 안 나빠짐 | 신용이 나빠지는 중 |
+            |---|---|---|
+            | 200일선보다 2% 넘게 위 | {odds_row("위")} |
+            | 200일선 위아래 2% 안 | {odds_row("중간")} |
+            | 200일선보다 2% 넘게 아래 | {odds_row("아래")} |
+
+            - **신용이 나빠지는 중:** 하이일드(HY) 스프레드가 한 달 새 15bp 넘게 벌어진 때입니다. 과거에는 높고 낮음보다 벌어지는 중인지가 더 도움이 됐습니다.
+            - **빨간불은 팔라는 신호가 아닙니다.** 석 달 뒤 평균 수익은 🟢 +2.7% · 🟡 +2.9% · 🔴 +2.0%로 비슷했고, 크게 흔들린 적이 많았을 뿐입니다. 한꺼번에 사지 않는 데 쓰세요.
+            - **색은 자주 바뀝니다.** 한 색이 보통 5거래일쯤 갔습니다. 초록불 뒤에 크게 빠진 적도 있습니다.
+            - **뉴스는 색을 바꾸지 않습니다.** 왜 움직였는지만 설명합니다. 과거 기사 기록이 없어 시험해 보지 못했습니다.
+            - FRED가 최근 3년만 공개해서, 그 전 신용은 채권 ETF(HYG·IEI) 움직임으로 대신 셌습니다.
+            """
+        )
 
     st.markdown(
+        f"- **색이 바뀌는 조건:** {view['flip'] or '200일선을 계산하지 못했습니다'}\n"
         f"- **기본 시나리오:** {analysis['base_case']}\n"
         f"- **반대 시나리오:** {analysis['bear_case']}\n"
         f"- **판단을 바꿀 조건:** {analysis['flip_conds']}\n"
