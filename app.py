@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+import gzip
 import hmac
 import html
 import io
@@ -21,7 +22,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v7.0"
+APP_VERSION = "v7.1"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -841,7 +842,8 @@ def _market_store() -> dict:
     return {
         "px_lock": threading.RLock(), "opt_lock": threading.RLock(),
         "px": {}, "opt": {}, "exp": {}, "chain": {}, "occ": {}, "iv": {}, "fail": {}, "rest": {},
-        "count": {"yahoo": 0, "occ": 0},
+        "earn_lock": threading.RLock(), "earn": {}, "cik": {}, "est": {},
+        "count": {"yahoo": 0, "occ": 0, "sec": 0},
     }
 
 
@@ -2624,7 +2626,7 @@ def show_fred_status(info: dict):
             f"1. [FRED 키 페이지]({FRED_KEY_PAGE})에서 가입·로그인한 뒤 **Request API Key**를 눌러 32자 키를 복사합니다.\n"
             "2. [Streamlit 관리 화면](https://share.streamlit.io)에서 내 앱 옆 **⋮ → Settings → Secrets**를 열고, 맨 윗줄에 "
             "`fred_api_key = \"복사한 키\"`를 넣은 뒤 **Save**를 누릅니다.\n"
-            "3. 1분쯤 뒤 맨 위 **🔄 새로고침**을 누릅니다.\n\n"
+            "3. 1분쯤 뒤 맨 위 **🔄 주가·지표 새로고침**을 누릅니다.\n\n"
             "키는 GitHub나 채팅방에 올리지 마세요."
         )
     elif info.get("stale"):
@@ -2639,6 +2641,538 @@ def render_code_wrapped(text: str):
         st.code(text, language="text", wrap_lines=True)
     except TypeError:
         st.code(text, language="text")
+
+
+# ==================== 실적 분석 (SEC 공시) ====================
+# 자료: 회사가 미국 증권거래위원회(SEC)에 낸 분기·연간 보고서. 분기에 한 번만 바뀐다.
+# 등록 종목은 아래 저장값을 바로 쓴다(요청 0번). 다른 종목과, 새 보고서가 나올 때가 지난 종목만 SEC에 1번 묻는다.
+SEC_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{:010d}.json"
+SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+SEC_REST_SEC = 600
+EARN_TTL_SEC = 86400
+EARN_STALE_DAYS = 110  # 분기가 끝나고 이만큼 지나면 다음 분기 보고서가 나왔을 수 있다
+EARN_TAGS = {
+    "rev": ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenuesNetOfInterestExpense",
+            "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"),
+    "gp": ("GrossProfit",),
+    "cost": ("CostOfRevenue", "CostOfGoodsAndServicesSold"),
+    "oi": ("OperatingIncomeLoss",),
+    "ni": ("NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"),
+    "eps": ("EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"),
+    "cfo": ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
+    "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"),
+    "ar": ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent"),
+}
+# 저장값(백만 달러, EPS만 달러). 영업이익은 SEC 원본(ANT는 상장 서류)이고 나머지는 StockAnalysis가 옮긴 공시값이다.
+# NVDA·SPCX의 매출과 GOOGL·AMZN·META·SPCX의 설비투자는 SEC 원본과 대조했다.
+EARN_BASE_DATE = "2026-12-25"
+EARN_COLS = ("end", "label", "rev", "gp", "oi", "ni", "eps", "cfo", "fcf", "ar")
+EARN_BASE = {
+    "NVDA": {"name": "엔비디아", "rows": [
+        ("2026-10-25", "2027 Q3", 115844, 86676, 77520, 65287, 2.70, 48254, 43832, 81033),
+        ("2026-07-26", "2027 Q2", 96221, 72142, 63734, 59688, 2.46, 24077, 21400, 63059),
+        ("2026-04-26", "2027 Q1", 81615, 61157, 53536, 58321, 2.39, 50344, 48587, 40710),
+        ("2026-01-25", "2026 Q4", 68127, 51093, 44299, 42960, 1.76, 36188, 34904, 38466),
+        ("2025-10-26", "2026 Q3", 57006, 41849, 36010, 31910, 1.30, 23751, 22115, 33391),
+        ("2025-07-27", "2026 Q2", 46743, 33853, 28440, 26422, 1.08, 15365, 13470, 27808),
+        ("2025-04-27", "2026 Q1", 44062, 26668, 21638, 18775, 0.76, 27414, 26187, 22132),
+        ("2025-01-26", "2025 Q4", 39331, 28723, 24034, 22091, 0.90, 16629, 15552, 23065),
+        ("2024-10-27", "2025 Q3", 35082, 26156, 21869, 19309, 0.78, 17627, 16814, 17693)]},
+    "GOOGL": {"name": "구글", "rows": [
+        ("2026-09-30", "2026 Q3", 127577, 76158, 40576, 26468, 2.14, 42290, -9065, None),
+        ("2026-06-30", "2026 Q2", 119796, 73853, 40770, 112193, 9.11, 39069, -5855, None),
+        ("2026-03-31", "2026 Q1", 109896, 68625, 39696, 62578, 5.11, 45790, 10116, None),
+        ("2025-12-31", "2025 Q4", 113829, 68062, 35934, 34455, 2.81, 52402, 24551, None),
+        ("2025-09-30", "2025 Q3", 102346, 60977, 31228, 34979, 2.87, 48414, 24461, None),
+        ("2025-06-30", "2025 Q2", 96428, 57389, 31271, 28196, 2.31, 27747, 5301, None),
+        ("2025-03-31", "2025 Q1", 90234, 53873, 30606, 34540, 2.81, 36150, 18953, None),
+        ("2024-12-31", "2024 Q4", 96469, 55856, 30972, 26536, 2.14, 39113, 24837, None),
+        ("2024-09-30", "2024 Q3", 88268, 51794, 28521, 26301, 2.12, 30698, 17637, None)]},
+    "AMZN": {"name": "아마존",
+             "note": "프라임데이가 작년엔 3분기, 올해는 대부분 2분기에 열려 매출 증가율이 약 4%p 낮게 나왔습니다 (회사 발표).",
+             "note_end": "2026-09-30", "rows": [
+        ("2026-09-30", "2026 Q3", 201944, 107371, 28076, 20685, 1.89, 42422, -34837, None),
+        ("2026-06-30", "2026 Q2", 200606, 104828, 27461, 62647, 5.75, 45387, -8821, None),
+        ("2026-03-31", "2026 Q1", 181519, 94056, 23852, 30255, 2.78, 26032, -18171, None),
+        ("2025-12-31", "2025 Q4", 213386, 103427, 24977, 21192, 1.95, 54459, 14937, None),
+        ("2025-09-30", "2025 Q3", 180169, 91499, 17422, 21187, 1.95, 35525, 430, None),
+        ("2025-06-30", "2025 Q2", 167702, 86893, 19171, 18164, 1.68, 32515, 332, None),
+        ("2025-03-31", "2025 Q1", 155667, 78691, 18405, 17127, 1.59, 17015, -8004, None),
+        ("2024-12-31", "2024 Q4", 187792, 88899, 21203, 20004, 1.86, 45636, 17802, None),
+        ("2024-09-30", "2024 Q3", 158877, 77900, 17411, 15328, 1.43, 25971, 3351, None)]},
+    "META": {"name": "메타", "rows": [
+        ("2026-09-30", "2026 Q3", 64601, 51232, 12988, 9860, 3.83, 32785, -1157, None),
+        ("2026-06-30", "2026 Q2", 60801, 49471, 18775, 15848, 6.18, 31862, 1746, None),
+        ("2026-03-31", "2026 Q1", 56311, 46093, 22872, 26773, 10.44, 32226, 13229, None),
+        ("2025-12-31", "2025 Q4", 59893, 48987, 24745, 22768, 8.88, 36214, 14831, None),
+        ("2025-09-30", "2025 Q3", 51242, 42036, 20535, 2709, 1.05, 29999, 11170, None),
+        ("2025-06-30", "2025 Q2", 47516, 39025, 20441, 18337, 7.14, 25561, 9023, None),
+        ("2025-03-31", "2025 Q1", 42314, 34742, 17555, 16644, 6.43, 24026, 11085, None),
+        ("2024-12-31", "2024 Q4", 48385, 39546, 23364, 20838, 8.02, 27988, 13563, None),
+        ("2024-09-30", "2024 Q3", 40589, 33214, 17350, 15688, 6.03, 24724, 16466, None)]},
+    "PLTR": {"name": "팔란티어", "rows": [
+        ("2026-09-30", "2026 Q3", 2313, 1930, 1084.8, 1128, 0.44, 1205, 1197, None),
+        ("2026-06-30", "2026 Q2", 1935, 1639, 912.0, 1062, 0.41, 1216, 1202, None),
+        ("2026-03-31", "2026 Q1", 1633, 1417, 754.0, 870.5, 0.34, 899.2, 891.8, None),
+        ("2025-12-31", "2025 Q4", 1407, 1191, 575.4, 608.7, 0.23, 777.3, 764.0, None),
+        ("2025-09-30", "2025 Q3", 1181, 973.8, 393.3, 475.6, 0.18, 507.7, 500.9, None),
+        ("2025-06-30", "2025 Q2", 1004, 810.8, 269.3, 326.7, 0.13, 539.3, 531.6, None),
+        ("2025-03-31", "2025 Q1", 883.9, 710.9, 176.0, 214.0, 0.08, 310.3, 304.1, None),
+        ("2024-12-31", "2024 Q4", 827.5, 653.0, 11.0, 79.0, 0.03, 460.3, 457.2, None),
+        ("2024-09-30", "2024 Q3", 725.5, 578.9, 113.1, 143.5, 0.06, 419.8, 415.8, None)]},
+    "ANET": {"name": "아리스타", "rows": [
+        ("2026-09-30", "2026 Q3", 3658, 2326, 1642.4, 1560, 1.22, 1201, 1100, 2327.8),
+        ("2026-06-30", "2026 Q2", 3036, 1910, 1378.0, 1213, 0.95, 1083, 1053, 2266.2),
+        ("2026-03-31", "2026 Q1", 2709, 1677, 1157.8, 1023, 0.80, 1694, 1639, 1923.8),
+        ("2025-12-31", "2025 Q4", 2488, 1564, 1032.9, 955.8, 0.75, 1262, 1225, 1886.9),
+        ("2025-09-30", "2025 Q3", 2308, 1490, 978.2, 853.0, 0.67, 1268, 1238, 1489.4),
+        ("2025-06-30", "2025 Q2", 2205, 1439, 986.2, 888.8, 0.70, 1200, 1176, 1623.6),
+        ("2025-03-31", "2025 Q1", 2005, 1276, 858.8, 813.8, 0.64, 641.7, 613.3, 1435.9),
+        ("2024-12-31", "2024 Q4", 1930, 1231, 799.6, 801.0, 0.63, 1031, 1019, None),
+        ("2024-09-30", "2024 Q3", 1811, 1162, 785.3, 748.0, 0.58, 1175, 1168, None)]},
+    "SPCX": {"name": "스페이스X", "rows": [
+        ("2026-09-30", "2026 Q3", 14575, 9103, 2791, 4404, 0.35, 9631, -9962, None),
+        ("2026-06-30", "2026 Q2", 7814, 4319, -143, -541, -0.09, 2419, -15943, None),
+        ("2026-03-31", "2026 Q1", 4694, 2306, -1943, -4276, None, 1047, -9067, None),
+        ("2025-09-30", "2025 Q3", 5576, 2871, -273, -1054, -0.36, 3769, -3112, None),
+        ("2025-06-30", "2025 Q2", 4071, 1789, -970, -1008, -0.34, -376, -3201, None),
+        ("2025-03-31", "2025 Q1", 4067, 2105, 27, -528, -0.18, 727, -3413, None)]},
+    "ANT": {"name": "앤트로픽", "from": "상장 서류를 StockAnalysis가 정리한 값",
+            "note": "순손실 233억 달러는 대부분 전환사채 등의 평가손실(219억 달러)입니다. 숫자는 상장 서류 기준이고, 첫 분기 보고서는 아직 없습니다.",
+            "note_end": "2026-09-30", "rows": [
+        ("2026-09-30", "2026 Q3", 16956, 14524, -567, -23291, -10.68, 2640, 2197, None),
+        ("2026-06-30", "2026 Q2", 11555, 10365, 974, -66309, -32.75, 1965, 1724, None),
+        ("2026-03-31", "2026 Q1", 4731, 3541, -1667, -14439, -7.13, 1965, 1724, None),
+        ("2025-12-31", "2025 Q4", 2040, 1063, -2836, -16858, -9.04, -613, -633, None),
+        ("2025-09-30", "2025 Q3", 1382, 605, -3089, -12138, -6.59, -511, -604, None),
+        ("2025-06-30", "2025 Q2", 787, 277.5, -1200, -6377, -3.57, -756.5, -765.5, None),
+        ("2025-03-31", "2025 Q1", 376, -133.5, -935, -6592, -3.63, -756.5, -765.5, None)]},
+}
+# 회사가 밝힌 일회성 비용(백만 달러). 영업이익을 비교할 때 빼고, 뺐다는 사실을 화면에 적는다.
+EARN_ONEOFF = {
+    "META": {"2026-09-30": (9890, "미국 주 검찰 합의금 98.9억 달러")},
+    "GOOGL": {"2025-09-30": (3500, "EU 과징금 35억 달러")},
+    "AMZN": {"2025-09-30": (4300, "미국 공정위(FTC) 합의금 25억 달러와 퇴직 비용 18억 달러")},
+}
+# 은행·보험사 표시: 이 항목이 있으면 현금흐름과 외상값은 뜻이 달라 비교하지 않는다
+EARN_FIN_TAGS = ("NoninterestIncome", "InterestAndDividendIncomeOperating", "InterestExpenseDeposits", "PremiumsEarnedNet")
+EARN_ETFS = INDEX_ETFS | set(SECTOR_ETFS) | {"TQQQ", "SQQQ", "QLD", "SOXL", "SOXS", "SMH", "SOXX", "SCHD", "JEPI", "JEPQ", "TLT", "GLD", "SLV", "ARKK", "VT", "VUG", "VTV"}
+
+
+def _days_between(a: str, b: str) -> int:
+    return (date.fromisoformat(b) - date.fromisoformat(a)).days
+
+
+def _sec_quarters(facts: list[dict]) -> dict:
+    """SEC 숫자 목록 → {분기 끝: 값}. 3개월 값이 없으면 누적값끼리 빼서 구한다 (4분기 = 연간 − 9개월)."""
+    best = {}
+    for f in facts:
+        s, e = f.get("start"), f.get("end")
+        if not s or not e or f.get("val") is None:
+            continue
+        stamp = (f.get("filed") or "", f.get("accn") or "")  # 같은 기간이면 나중에 낸(고친) 값이 이긴다
+        if (s, e) not in best or stamp >= best[(s, e)][0]:
+            best[(s, e)] = (stamp, float(f["val"]))
+    spans = [(s, e, _days_between(s, e), v) for (s, e), (_, v) in best.items()]
+    out = {e: v for s, e, d, v in spans if 75 <= d <= 125}  # 12주·16주 분기를 쓰는 회사도 있다
+    starts = {e: s for s, e, d, v in spans if 75 <= d <= 125}
+    derived = {}
+    for s, e, d, v in spans:
+        if not 125 < d <= 380:
+            continue
+        if e not in out:  # 앞 누적값(시작일이 같고 석 달 먼저 끝난 것)을 뺀다
+            prev = [pv for ps, pe, pd_, pv in spans if abs(_days_between(ps, s)) <= 4 and 75 <= _days_between(pe, e) <= 125]
+            if prev:
+                derived[e] = v - prev[0]
+        elif 165 <= d <= 195:  # 새로 상장한 회사: 반기 − 2분기 = 1분기
+            q1_end = (date.fromisoformat(starts[e]) - timedelta(days=1)).isoformat()
+            derived.setdefault(q1_end, v - out[e])
+    return {**derived, **out}
+
+
+def parse_company_facts(j: dict) -> dict | None:
+    """SEC 회사 자료 전체에서 최근 9개 분기만 뽑는다 (백만 달러)."""
+    gaap = (j.get("facts") or {}).get("us-gaap") or {}
+
+    def items(tag: str, eps: bool = False) -> list:
+        units = (gaap.get(tag) or {}).get("units") or {}
+        return units.get("USD/shares" if eps else "USD") or []
+
+    series = {}
+    for key, tags in EARN_TAGS.items():
+        merged = {}
+        for tag in tags:
+            facts = items(tag, key == "eps")
+            if key == "ar":
+                got = {}
+                for f in sorted(facts, key=lambda x: x.get("filed") or ""):
+                    if f.get("end") and f.get("val") is not None:
+                        got[f["end"]] = float(f["val"])
+            else:
+                got = _sec_quarters(facts)
+            for e, v in got.items():
+                # 설비투자는 큰 쪽, 매출은 앞 항목이 일부만 담은 것처럼 훨씬 작을 때만 바꾼다
+                if e not in merged or (key == "capex" and v > merged[e]) or (key == "rev" and v > merged[e] * 1.5):
+                    merged[e] = v
+        series[key] = merged
+    base = series["rev"] or series["ni"]
+    if not base:
+        return None
+    ends = sorted(base, reverse=True)[:9]
+    # 회계연도·분기 이름은 최신 분기 보고서의 것만 믿고, 이전 분기는 거꾸로 센다 (비교용으로 다시 실린 숫자에는 엉뚱한 이름이 붙어 있다)
+    own = [f for tag in EARN_TAGS["rev"] + EARN_TAGS["ni"] for f in items(tag) if f.get("end") == ends[0] and f.get("fy") and f.get("fp")]
+    own.sort(key=lambda f: f.get("filed") or "")
+    fy, fp = (int(own[0]["fy"]), str(own[0]["fp"])) if own else (0, "")
+    q0 = fy * 4 + {"Q1": 0, "Q2": 1, "Q3": 2, "Q4": 3, "FY": 3}.get(fp, 0)
+    mil = lambda v: None if v is None else v / 1e6
+    rows = []
+    for e in ends:
+        k = q0 - round(_days_between(e, ends[0]) / 91.3)
+        rev, cost, gp = series["rev"].get(e), series["cost"].get(e), series["gp"].get(e)
+        cfo, capex = series["cfo"].get(e), series["capex"].get(e)
+        rows.append({
+            "end": e, "label": f"{k // 4} Q{k % 4 + 1}" if fy else "",
+            "rev": mil(rev), "gp": mil(gp if gp is not None else (rev - cost if rev is not None and cost is not None else None)),
+            "oi": mil(series["oi"].get(e)), "ni": mil(series["ni"].get(e)), "eps": series["eps"].get(e),
+            "cfo": mil(cfo), "fcf": mil(cfo - capex) if cfo is not None and capex is not None else None, "ar": mil(series["ar"].get(e)),
+        })
+    name = re.sub(r"\s*/.*$", "", str(j.get("entityName") or "")).strip()
+    fin = any(str(f.get("end") or "") >= ends[-1] for tag in EARN_FIN_TAGS for f in items(tag))
+    return {"name": name.title() if name.isupper() else name, "rows": rows, "fin": fin, "filed": own[0].get("filed", "") if own else ""}
+
+
+def sec_mail() -> str:
+    """Secrets에 넣은 이메일 (모양이 맞을 때만)"""
+    m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", find_secret("sec_email"))
+    return m.group(0) if m and not m.group(0).lower().endswith("example.com") else ""
+
+
+def _sec_json(url: str) -> tuple[dict | None, str]:
+    """SEC에 1번 묻는다. SEC 규칙에 따라 이용자 이메일을 밝혀야 해서, 없으면 묻지 않는다."""
+    mail = sec_mail()
+    if not mail:
+        return None, "no_email"
+    if _resting("sec"):
+        return None, _market_store()["cik"].get("why", "blocked")
+    why, pause = "error", 60
+    try:
+        _count("sec")
+        req = urllib.request.Request(url, headers={
+            "User-Agent": f"option-radar/{APP_VERSION} personal-use app {mail}", "Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read(60_000_000)
+        return json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw), "ok"
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None, "none"
+        if e.code in (403, 429):
+            why, pause = "blocked", SEC_REST_SEC
+    except Exception:
+        pass
+    _market_store()["cik"]["why"] = why
+    _rest("sec", pause)
+    return None, why
+
+
+def _sec_cik(symbol: str) -> tuple[int | None, str]:
+    """티커 → SEC 회사 번호. 전체 목록을 하루 한 번까지만 받는다."""
+    book = _market_store()["cik"]
+    if symbol not in book.get("map", {}) and time.time() - book.get("ts", 0.0) > EARN_TTL_SEC:
+        j, status = _sec_json(SEC_TICKERS_URL)
+        if j is None:
+            return None, status
+        book["map"] = {str(v["ticker"]).upper(): int(v["cik_str"]) for v in j.values()}
+        book["ts"] = time.time()
+    cik = book.get("map", {}).get(symbol)
+    return cik, "ok" if cik else "none"
+
+
+def saved_earnings(symbol: str) -> dict | None:
+    b = EARN_BASE.get(symbol)
+    if not b:
+        return None
+    return {"name": b["name"], "rows": [dict(zip(EARN_COLS, r)) for r in b["rows"]], "note": b.get("note", ""), "note_end": b.get("note_end", ""), "src": "base", "filed": ""}
+
+
+def earnings_age(data: dict) -> int:
+    """마지막 분기가 끝난 지 며칠 됐는지"""
+    return (datetime.now(US_TZ).date() - date.fromisoformat(data["rows"][0]["end"])).days
+
+
+def get_earnings(symbol: str, ask: bool = True, force: bool = False) -> tuple[dict | None, str]:
+    """실적 자료와 상태. 저장값이 아직 최신이면 SEC에 묻지 않는다."""
+    store = _market_store()
+    base, hit = saved_earnings(symbol), store["earn"].get(symbol)
+    known = (hit or {}).get("data") or base
+    if ask and (force or known is None or earnings_age(known) > EARN_STALE_DAYS):
+        with store["earn_lock"]:
+            hit = store["earn"].get(symbol)
+            wait = EARN_TTL_SEC if hit and hit["why"] in ("ok", "none") else 60
+            if force or not hit or time.time() - hit["ts"] > wait:
+                cik, why = _sec_cik(symbol)
+                data = None
+                if cik:
+                    j, why = _sec_json(SEC_FACTS_URL.format(cik))
+                    data = parse_company_facts(j) if j else None
+                    if j and not data:
+                        why = "foreign"
+                if data:
+                    data["src"] = "sec"
+                    if base:
+                        data.update(name=base["name"], note=base["note"], note_end=base["note_end"])
+                        kept = {r["end"]: r for r in base["rows"]}
+                        for r in data["rows"]:  # SEC 자료에 없는 칸은 저장값으로 채운다
+                            r.update({k: v for k, v in kept.get(r["end"], {}).items() if r.get(k) is None})
+                store["earn"][symbol] = hit = {"ts": time.time(), "why": why, "data": data or (hit or {}).get("data")}
+    data = (hit or {}).get("data")
+    if data and base and data["rows"][0]["end"] < base["rows"][0]["end"]:
+        data = base
+    return data or base, (hit or {}).get("why", "ok")
+
+
+# ---------- 숫자 읽기 ----------
+def usd_kr(v: float | None) -> str:
+    """백만 달러 → '1,158억 달러'"""
+    if v is None:
+        return "-"
+    x = v / 100.0
+    return f"{x:,.0f}억 달러" if abs(x) >= 100 else f"{x:,.1f}억 달러"
+
+
+def _year_ago(rows: list[dict], i: int) -> dict | None:
+    if i >= len(rows):
+        return None
+    return next((r for r in rows[i + 1:] if abs(_days_between(r["end"], rows[i]["end"]) - 365) <= 12), None)
+
+
+def _growth(now: float | None, then: float | None) -> float | None:
+    return (now - then) / then * 100.0 if now is not None and then is not None and then > 0 else None
+
+
+def _vs_year_ago(g: float | None) -> str:
+    return f"1년 전의 {_pct_kr(g)}" if g is not None and g >= 400 else f"1년 전보다 {_pct_kr(g)}"
+
+
+def _pct_kr(g: float | None) -> str:
+    return "비교 불가" if g is None else (f"{g / 100 + 1:,.0f}배" if g >= 400 else f"{g:+.0f}%")
+
+
+def analyze_earnings(data: dict, symbol: str = "") -> dict:
+    """분기 숫자 → 신호등. 1년 전 같은 분기와 비교한다 (계절 영향을 줄이려고)."""
+    rows = data["rows"]
+    now, ago = rows[0], _year_ago(rows, 0) or {}
+    prev_g = _growth(rows[1]["rev"], (_year_ago(rows, 1) or {}).get("rev")) if len(rows) > 1 else None
+    checks, warn, notes = [], [], []
+
+    def add(icon, title, value, sub, light):
+        checks.append({"icon": icon, "title": title, "value": value, "sub": sub, "light": light})
+
+    g = _growth(now["rev"], ago.get("rev"))
+    if g is not None:
+        slow = prev_g is not None and g < prev_g - max(5.0, abs(prev_g) * 0.2)
+        light = "🔴" if g < 0 else ("🟡" if slow else "🟢")
+        add("📦", "매출", usd_kr(now["rev"]), _vs_year_ago(g) + (f" (직전 분기엔 {_pct_kr(prev_g)})" if prev_g is not None else ""), light)
+        if slow and g >= 0:
+            warn.append(f"매출 성장 속도가 {_pct_kr(prev_g)}에서 {_pct_kr(g)}로 느려졌습니다.")
+
+    # 영업이익을 따로 내지 않는 회사(은행·보험·일부 제약·정유)는 순이익으로 본다. 알려진 일회성 비용은 빼고 비교한다.
+    by_ni = now.get("oi") is None or (ago and ago.get("oi") is None)
+    key, word = ("ni", "순이익") if by_ni else ("oi", "영업이익")
+    once = {} if by_ni else EARN_ONEOFF.get(symbol, {})
+    profit = lambda r: r[key] + once.get(r["end"], (0,))[0] if r and r.get(key) is not None else None
+    margin = lambda r: profit(r) / r["rev"] * 100.0 if profit(r) is not None and r.get("rev") else None
+    used = [r for r in (now, ago) if r.get("end") in once]
+    tail = " · 일회성 제외" if used else ""
+    m0, m1 = margin(now), margin(ago)
+    if m0 is not None and m1 is not None:
+        d = round(m0, 1) - round(m1, 1)
+        light = ("🟡" if d >= 1 else "🔴") if m0 < 0 else ("🟢" if d >= 1 else ("🔴" if d <= -1 else "🟡"))
+        add("⚙️", word + "률", f"{m0:.1f}%", f"1년 전 {m1:.1f}% ({d:+.1f}%p){tail}", light)
+        if light == "🔴":
+            warn.append(f"{word}률이 {m1:.1f}%에서 {m0:.1f}%로 떨어졌습니다.")
+
+    o0, o1 = profit(now), profit(ago)
+    if o0 is not None and o1 is not None:
+        og = _growth(o0, o1)
+        if o0 >= 0 and o1 < 0:
+            light, sub = "🟢", f"1년 전 {usd_kr(o1)} → 흑자 전환"
+        elif o0 < 0:
+            light, sub = ("🟡", f"1년 전 {usd_kr(o1)} → 적자 축소") if o1 < 0 and o0 > o1 else ("🔴", f"1년 전 {usd_kr(o1)} → 적자")
+        else:
+            light, sub = ("🟢" if og is None or og >= 5 else ("🔴" if og <= -5 else "🟡")), _vs_year_ago(og)
+        add("💵", "순이익" if by_ni else "영업이익 (본업)", usd_kr(o0), sub + tail, light)
+        for r in used:
+            y, _, q = (r.get("label") or r["end"]).partition(" Q")
+            notes.append(f"{y}년 {q}분기 비용에 들어간 {once[r['end']][1]}는 일회성이라 빼고 비교했습니다 (공시 그대로면 영업이익 {_pct_kr(_growth(now['oi'], ago['oi']))}).")
+
+    f0, f1 = now.get("fcf"), ago.get("fcf")
+    if f0 is not None and not data.get("fin"):
+        capex = now["cfo"] - f0 if now.get("cfo") is not None else None
+        capex1 = ago["cfo"] - f1 if ago.get("cfo") is not None and f1 is not None else None
+        light = "🔴" if f0 < 0 else ("🟢" if f1 is None or f0 >= f1 * 0.9 else "🟡")
+        add("🏦", "남은 현금 (잉여현금흐름)", usd_kr(f0), " · ".join(([f"1년 전 {usd_kr(f1)}"] if f1 is not None else []) + ([f"설비투자 {usd_kr(capex)}"] if capex else [])), light)
+        if f0 < 0:
+            if capex and now["cfo"] > 0:
+                up = f" 설비투자는 1년 전 {usd_kr(capex1)} → {usd_kr(capex)}." if capex1 and capex > capex1 else ""
+                warn.append(f"번 현금보다 설비투자가 많아 현금이 {usd_kr(abs(f0))} 모자랐습니다.{up}")
+            else:
+                warn.append(f"본업과 설비투자를 합쳐 현금이 {usd_kr(abs(f0))} 빠져나갔습니다.")
+
+    dso = lambda r: r["ar"] / r["rev"] * 91.0 if r and r.get("ar") and r.get("rev") else None
+    d0, d1 = dso(now), dso(ago)
+    if d0 is not None and d1 is not None and not data.get("fin"):
+        diff = round(d0) - round(d1)
+        add("🧾", "외상값 회수 기간", f"{d0:.0f}일", f"1년 전 {d1:.0f}일 ({diff:+.0f}일)", "🟢" if diff <= 5 else ("🟡" if diff <= 10 else "🔴"))
+        if diff > 10:
+            warn.append(f"외상값 회수 기간이 {d1:.0f}일에서 {d0:.0f}일로 길어졌습니다.")
+
+    if data.get("note") and data.get("note_end") == now["end"]:
+        notes.append(data["note"])
+    n0, raw = now.get("ni"), now.get("oi")
+    if n0 is not None and raw and not notes and not (0.5 <= n0 / raw <= 1.1 and raw > 0):
+        warn.append(f"순이익({usd_kr(n0)})이 영업이익({usd_kr(raw)})과 많이 다릅니다. 투자 평가손익이나 세금이 섞인 것이니 본업은 영업이익으로 보세요.")
+
+    score = sum({"🟢": 1, "🔴": -1}.get(c["light"], 0) for c in checks)
+    if len(checks) < 3:
+        verdict = "⚪ 비교 자료 부족"
+    elif score >= (3 if len(checks) >= 4 else 2):
+        verdict = "🟢 좋아지는 실적"
+    elif score <= -1:
+        verdict = "🔴 나빠지는 신호"
+    else:
+        verdict = "🟡 엇갈리는 실적"
+    return {"checks": checks, "verdict": verdict, "warn": warn, "notes": notes, "growth": g, "margin": m0, "now": now, "by_ni": by_ni, "once": bool(used)}
+
+
+def quarter_kr(row: dict) -> str:
+    y, _, q = (row.get("label") or "").partition(" Q")
+    end = date.fromisoformat(row["end"])
+    if not q:
+        return f"{row['end']} 마감 분기"
+    cal = end - timedelta(days=10)  # 며칠 어긋나는 달력(52·53주)까지 감안한 실제 달력 분기
+    same = (int(y), int(q)) == (cal.year, (cal.month - 1) // 3 + 1)
+    return f"{y}{'년' if same else '회계연도'} {q}분기 ({end.month}/{end.day} 마감)"
+
+
+def earnings_summary(symbol: str, data: dict, a: dict) -> list[str]:
+    """3초 요약 (한 줄에 하나씩)"""
+    now, g = a["now"], a["growth"]
+    if g is None:
+        grew = "입니다."
+    elif g >= 400:
+        grew = f"로 1년 전의 **{_pct_kr(g)}**입니다."
+    else:
+        grew = f"로 1년 전보다 **{abs(g):.0f}% {'늘었습니다' if g >= 0 else '줄었습니다'}.**"
+    first = f"{quarter_kr(now)} 매출은 **{usd_kr(now['rev'])}**{grew}"
+    if a["margin"] is not None:
+        head = "매출 100달러마다 세금까지 내고" if a["by_ni"] else "매출 100달러마다 본업에서"
+        if a["once"] and now["end"] in EARN_ONEOFF.get(symbol, {}):
+            head = "일회성 비용을 빼면 " + head
+        first += f" {head} **{a['margin']:.0f}달러**를 남겼습니다." if a["margin"] >= 0 else f" {head} **{abs(a['margin']):.0f}달러씩 손해**를 봤습니다."
+    return [first] + ["⚠️ " + w for w in a["warn"][:3]] + ["📌 " + n for n in a["notes"]]
+
+
+def next_earnings_text(symbol: str, events: list[dict]) -> str:
+    today = datetime.now(US_TZ).date().isoformat()
+    hits = sorted(e["date"] for e in events if "실적" in e.get("title", "") and symbol in [t.strip() for t in str(e.get("tickers", "")).split(",")] and str(e.get("date", "")) >= today)
+    if hits:
+        return f" · 다음 실적 {int(hits[0][5:7])}/{int(hits[0][8:10])} 무렵 (예상)"
+    return " · 다음 실적일 미정" if symbol in EARN_BASE else ""
+
+
+def show_sec_guide() -> None:
+    st.info(
+        "🔑 **SEC 자료를 받으려면 이메일 한 줄이 필요합니다 (처음 한 번만)**\n\n"
+        "SEC는 자료를 자동으로 받는 사람에게 이메일을 밝히도록 합니다. 가입이나 키 발급은 없습니다.\n\n"
+        "1. [Streamlit 관리 화면](https://share.streamlit.io)에서 내 앱 옆 **⋮ → Settings → Secrets**를 엽니다.\n"
+        "2. 맨 윗줄에 `sec_email = \"본인 이메일\"`을 넣고 **Save**를 누릅니다.\n"
+        "3. 1분쯤 뒤 다시 검색합니다.\n\n"
+        "이메일은 SEC에 접속할 때만 쓰이고 화면에는 나오지 않습니다. GitHub나 채팅방에는 올리지 마세요."
+    )
+
+
+def earnings_cells_html(a: dict) -> str:
+    return '<div class="stock-grid">' + "".join(
+        f'<div class="stock-cell"><span class="stock-cell-label">{c["icon"]} {html.escape(c["title"])}</span>'
+        f'<span class="stock-cell-val">{c["light"]} {html.escape(c["value"])}</span>'
+        f'<span class="stock-cell-label" style="margin:2px 0 0 0;">{html.escape(c["sub"])}</span></div>'
+        for c in a["checks"]
+    ) + "</div>"
+
+
+def build_earnings_chart(data: dict, by_ni: bool = False):
+    """위: 분기 매출 막대, 아래: 이익률 선. 비교하는 두 분기(이번, 1년 전)만 진하게 하고 숫자를 붙인다."""
+    rows = []
+    for r in data["rows"][::-1]:  # 공시되지 않은 분기는 붙여 그리지 않고 빈 칸으로 둔다
+        while rows and _days_between(rows[-1]["end"], r["end"]) > 130:
+            rows.append({"end": (date.fromisoformat(rows[-1]["end"]) + timedelta(days=91)).isoformat(), "rev": None, "oi": None, "ni": None})
+        rows.append(r)
+    ago = _year_ago(data["rows"], 0)
+    marked = {rows[-1]["end"], ago["end"] if ago else ""}
+    x = [f"{r['end'][2:4]}년<br>{int(r['end'][5:7])}월" for r in rows]
+    rev = [None if r["rev"] is None else r["rev"] / 100.0 for r in rows]
+    key, word = ("ni", "순이익률") if by_ni else ("oi", "영업이익률")
+    rate = [r[key] / r["rev"] * 100.0 if r[key] is not None and r["rev"] else None for r in rows]
+    near = lambda i: [v for v in rate[max(i - 1, 0):i] + rate[i + 1:i + 2] if v is not None]
+    side = ["bottom center" if v is not None and near(i) and sum(near(i)) / len(near(i)) > v else "top center" for i, v in enumerate(rate)]  # 선에 가리지 않는 쪽
+    tag = lambda vals, fmt: [fmt.format(v) if v is not None and r["end"] in marked else "" for v, r in zip(vals, rows)]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.58, 0.42], vertical_spacing=0.16, subplot_titles=("분기 매출 (억 달러)", f"{word} (%)"))
+    fig.add_trace(go.Bar(
+        x=x, y=rev, text=tag(rev, "{:,.0f}" if max(v or 0 for v in rev) >= 100 else "{:,.1f}"), textposition="outside", cliponaxis=False, width=0.62,
+        marker=dict(color="#3987e5", opacity=[1.0 if r["end"] in marked else 0.45 for r in rows]), hovertemplate="%{x}<br>매출 %{y:,.1f}억 달러<extra></extra>",
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=x, y=rate, mode="lines+markers+text", text=tag(rate, "{:.1f}%"), textposition=side, cliponaxis=False,
+        line=dict(color="#d95926", width=2), marker=dict(size=[9 if r["end"] in marked else 5 for r in rows], color="#d95926"), hovertemplate="%{x}<br>" + word + " %{y:.1f}%<extra></extra>",
+    ), row=2, col=1)
+    fig.update_layout(height=350, margin=dict(l=8, r=8, t=30, b=8), template="plotly_dark", showlegend=False, dragmode=False)
+    fig.update_xaxes(type="category", fixedrange=True, showgrid=False, tickangle=0)
+    fig.update_yaxes(fixedrange=True, nticks=4, gridcolor="rgba(148,163,184,0.18)", rangemode="tozero", zerolinecolor="rgba(148,163,184,0.45)")
+    good = [v for v in rate if v is not None]
+    if good:  # 위아래 숫자가 잘리지 않게 여유를 둔다
+        lo, hi = min(0.0, min(good)), max(0.0, max(good))
+        fig.update_yaxes(range=[lo - (hi - lo) * (0.3 if lo < 0 else 0), hi + (hi - lo) * 0.32], row=2, col=1)
+    top = max((v for v in rev if v is not None), default=0)
+    if top > 0:
+        fig.update_yaxes(range=[0, top * 1.2], row=1, col=1)
+    return fig
+
+
+def fetch_estimates(symbol: str) -> tuple[dict | None, str]:
+    """야후의 시장 예상치 (버튼을 켰을 때만, 종목당 요청 1번)."""
+    book = _market_store()["est"]
+    hit = book.get(symbol)
+    if hit and time.time() - hit["ts"] < (43200 if hit["data"] else 600):
+        return hit["data"], hit["why"]
+    if _resting("yahoo_opt") or _resting("yahoo_est"):
+        return None, "rest"
+    data, why = None, "empty"
+    num = lambda v: float(v["raw"]) if isinstance(v, dict) and v.get("raw") is not None else (float(v) if isinstance(v, (int, float)) else None)
+    try:
+        _count("yahoo")
+        raw = yf.Ticker(symbol)._data.get_raw_json(
+            f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{symbol}",
+            params={"modules": "earningsHistory,calendarEvents", "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": symbol},
+        )
+        res = raw["quoteSummary"]["result"][0]
+        past = [
+            {"q": (h.get("quarter") or {}).get("fmt", ""), "act": num(h.get("epsActual")), "est": num(h.get("epsEstimate"))}
+            for h in (res.get("earningsHistory") or {}).get("history") or []
+        ]
+        e = (res.get("calendarEvents") or {}).get("earnings") or {}
+        days = [datetime.fromtimestamp(num(d), timezone.utc).date().isoformat() for d in e.get("earningsDate") or [] if num(d)]
+        data = {"past": [p for p in past if p["act"] is not None and p["est"]], "date": days[0] if days else "", "sure": e.get("isEarningsDateEstimate") is False,
+                "eps": num(e.get("earningsAverage")), "rev": num(e.get("revenueAverage"))}
+        if data["past"] or data["eps"]:
+            why = "ok"
+        else:
+            data = None
+    except Exception as ex:
+        why = "blocked" if _is_rate_limit_err(ex) else "error"
+        if why == "blocked":
+            _rest("yahoo_est", 600)
+    book[symbol] = {"ts": time.time(), "data": data, "why": why}
+    return data, why
 
 
 # ==================== 메인 앱 시작 ====================
@@ -2666,7 +3200,7 @@ if h2.button("🔄 주가·지표 새로고침", use_container_width=True):
     st.session_state.force_price = True
     st.rerun()
 
-MENU_ITEMS = ["📰 브리핑", "🗺️ 관심종목", "🔍 종목검색", "📅 주요일정"]
+MENU_ITEMS = ["📰 브리핑", "🗺️ 관심종목", "🔍 종목검색", "📊 실적", "📅 주요일정"]
 if hasattr(st, "segmented_control"):
     menu = st.segmented_control("메뉴", MENU_ITEMS, default="📰 브리핑", label_visibility="collapsed")
     if not menu:
@@ -2678,7 +3212,7 @@ cal_dated, cal_undated, cal_source_label = load_calendar_events()
 cal_rows = get_calendar_rows(cal_dated)
 now_kst_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
 
-if menu != "📅 주요일정":
+if menu not in ("📅 주요일정", "📊 실적"):
     price_map = fetch_all_market_prices(tuple(watch_tickers), force=bool(st.session_state.force_price))
     st.session_state.force_price = False
     macro_data = parse_macro_from_batch(price_map)
@@ -3363,7 +3897,174 @@ elif menu == "🔍 종목검색":
     st.caption(source_status_text())
 
 
-# ==================== MENU 4: 주요 일정 (구글 시트 연동 지원) ====================
+# ==================== MENU 4: 실적 분석 ====================
+elif menu == "📊 실적":
+    ALL_VIEW = "전체 비교"
+    earn_syms = [s for s in watch_tickers if s not in EARN_ETFS]
+    if "earn_pick" not in st.session_state:
+        st.session_state.earn_pick = ALL_VIEW
+    picks = [ALL_VIEW] + earn_syms
+    current = st.session_state.earn_pick
+    if hasattr(st, "pills"):
+        got = st.pills("실적 볼 종목", picks, default=current if current in picks else None, label_visibility="collapsed")
+    else:
+        got = st.selectbox("실적 볼 종목", picks, index=picks.index(current) if current in picks else 0, label_visibility="collapsed")
+        got = None if current not in picks and got == ALL_VIEW else got
+    if got and got != current:
+        st.session_state.earn_pick = got
+        st.rerun()
+    with st.form("earn_search_form", clear_on_submit=True):
+        ec1, ec2 = st.columns([3, 1])
+        earn_typed = ec1.text_input("실적 종목 검색", label_visibility="collapsed", placeholder="다른 미국 주식 티커 입력 (예: TSLA, AAPL, MSFT)")
+        if ec2.form_submit_button("🔍 실적 보기", use_container_width=True) and earn_typed.strip():
+            st.session_state.earn_pick = norm_symbol(earn_typed) or ALL_VIEW
+            st.rerun()
+
+    pick = st.session_state.earn_pick
+    if pick == ALL_VIEW:
+        st.caption(f"1년 전 같은 분기와 비교한 결과입니다. 자료는 회사 공시({EARN_BASE_DATE} 저장)이고, 분기에 한 번만 바뀝니다. 종목을 누르면 자세히 보입니다.")
+        with st.spinner("새 분기 보고서가 있는지 확인하는 중... (하루 한 번)"):
+            table = [(sym, get_earnings(sym, ask=bool(sec_mail()))[0]) for sym in earn_syms]
+        waiting = [sym for sym, data in table if not data or earnings_age(data) > EARN_STALE_DAYS]
+        results = [(sym, data, analyze_earnings(data, sym)) for sym, data in table if data]
+        glance = []
+        for verdict in ("🟢 좋아지는 실적", "🟡 엇갈리는 실적", "🔴 나빠지는 신호", "⚪ 비교 자료 부족"):
+            names = [sym for sym, _, a in results if a["verdict"] == verdict]
+            if names:
+                glance.append(f"{verdict}: **{', '.join(names)}**")
+        minus = [sym for sym, _, a in results if any(c["light"] == "🔴" and c["icon"] == "🏦" for c in a["checks"])]
+        if minus:
+            glance.append(f"⚠️ 설비투자까지 하고 나면 현금이 마이너스: **{', '.join(minus)}**. 투자한 돈이 매출과 이익으로 돌아오는지 다음 실적에서 볼 부분입니다.")
+        if glance:
+            st.markdown(
+                '<div class="conclusion-box" style="border-left-color:#22c55e;"><div style="font-size:12px; color:#4ade80; font-weight:700; margin-bottom:4px;">💡 한눈에 보기</div>'
+                + "".join(f'<div style="margin-top:{6 if n else 0}px;">{md_bold_to_html(t)}</div>' for n, t in enumerate(glance)) + "</div>",
+                unsafe_allow_html=True,
+            )
+        for sym, data, a in results:
+            note = "".join(f'<div style="font-size:12px; color:#cbd5e1; margin-top:6px; line-height:1.5;">📌 {html.escape(n)}</div>' for n in a["notes"])
+            st.markdown(
+                f'<div class="stock-card"><div class="stock-card-head"><div><span style="font-size:17px; font-weight:800;">{html.escape(sym)}</span> '
+                f'<span style="font-size:13px; color:#cbd5e1; margin-left:4px;">{html.escape(data["name"])}</span></div>'
+                f'<div style="font-size:12.5px; font-weight:700;">{a["verdict"]}</div></div>{earnings_cells_html(a)}{note}'
+                f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">{html.escape(quarter_kr(a["now"]) + next_earnings_text(sym, cal_dated))}</div></div>',
+                unsafe_allow_html=True,
+            )
+        if waiting and sec_mail():
+            st.caption(f"⏳ 새 분기 보고서를 기다리는 종목: {', '.join(waiting)}. SEC에 올라오면 하루 안에 자동으로 바뀝니다.")
+        elif waiting:
+            st.info(f"📅 새 분기 보고서가 나왔을 수 있는 종목: **{', '.join(waiting)}**. 아래 이메일 한 줄을 넣어 두면 자동으로 받아 옵니다.")
+            show_sec_guide()
+        if not earn_syms:
+            st.info("관심종목에 개별 주식이 없습니다. 위 칸에 티커를 넣어 검색해 보세요.")
+    elif pick in EARN_ETFS or pick.startswith("^") or "=" in pick:
+        st.info(f"ℹ️ **{pick}**: 여러 종목을 묶은 ETF나 지수라 실적이 없습니다. 개별 주식 티커를 넣어 주세요.")
+    else:
+        force_sec = bool(st.session_state.pop("earn_force", False))
+        with st.spinner(f"{pick} 실적을 불러오는 중..."):
+            data, why = get_earnings(pick, force=force_sec)
+        if data:
+            a = analyze_earnings(data, pick)
+            now_q = a["now"]
+            st.markdown(
+                f'<div class="stock-card"><div class="stock-card-head"><div><span style="font-size:20px; font-weight:800;">{html.escape(pick)}</span> '
+                f'<span style="font-size:14px; color:#cbd5e1; margin-left:6px;">{html.escape(data["name"])}</span></div>'
+                f'<div style="font-size:13.5px; font-weight:700;">{a["verdict"]}</div></div>'
+                f'<div style="font-size:12px; color:#cbd5e1; margin-bottom:8px;">{html.escape(quarter_kr(now_q) + next_earnings_text(pick, cal_dated))}</div>'
+                f'{earnings_cells_html(a)}</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f'<div class="conclusion-box" style="border-left-color:#22c55e;"><div style="font-size:12px; color:#4ade80; font-weight:700; margin-bottom:4px;">💡 {html.escape(pick)} 실적 3초 요약</div>'
+                + "".join(f'<div style="margin-top:{8 if n else 0}px;">{md_bold_to_html(t)}</div>' for n, t in enumerate(earnings_summary(pick, data, a))) + "</div>",
+                unsafe_allow_html=True,
+            )
+            st.plotly_chart(build_earnings_chart(data, a["by_ni"]), use_container_width=True, config={"displayModeBar": False})
+            gaps = any(_days_between(o["end"], n["end"]) > 130 for n, o in zip(data["rows"], data["rows"][1:]))
+            if a["once"] or gaps:
+                st.caption(" ".join((["차트와 아래 표는 공시 그대로의 숫자라 일회성 비용이 들어 있습니다."] if a["once"] else []) + (["빈 칸은 따로 공시되지 않은 분기입니다."] if gaps else [])))
+
+            if st.checkbox("📐 시장 예상치·다음 발표일 보기 (야후에 1번 요청)", value=False, key=f"est_{pick}"):
+                est, est_why = fetch_estimates(pick)
+                if est:
+                    if est["past"]:
+                        beat = [(p["act"] - p["est"]) / abs(p["est"]) * 100.0 for p in est["past"]]
+                        st.markdown(
+                            "**최근 분기 EPS, 예상 대비:** " + " · ".join(f"{p['q'][2:7].replace('-', '/')} {'🟢' if b >= 0 else '🔴'} {b:+.1f}%" for p, b in zip(est["past"], beat))
+                            + f"\n\n{len(beat)}번 중 {sum(b >= 0 for b in beat)}번 예상을 넘었습니다."
+                        )
+                    if est["eps"]:
+                        when = f"{int(est['date'][5:7])}/{int(est['date'][8:10])}{'' if est['sure'] else ' 무렵(미확정)'}" if est["date"] else "미정"
+                        st.markdown(f"**다음 발표 {when}:** 예상 EPS ${est['eps']:,.2f}" + (f", 예상 매출 {usd_kr(est['rev'] / 1e6)}" if est["rev"] else ""))
+                    st.caption("야후가 모은 증권사 예상치입니다. 일회성 비용을 뺀 조정 EPS라서 위 공시 숫자와 다를 수 있습니다.")
+                else:
+                    st.caption("지금은 야후에서 예상치를 받지 못했습니다. 10분쯤 뒤 다시 켜 보세요." if est_why != "empty" else "예상치가 없는 종목입니다.")
+
+            eok = lambda v: "-" if v is None else f"{v / 100.0:,.1f}"
+            with st.expander("📋 분기별 숫자 보기", expanded=False):
+                st.dataframe(
+                    pd.DataFrame([{
+                        "분기 (끝난 달)": f"{r['label']} ({r['end'][2:4]}.{int(r['end'][5:7])})".strip(),
+                        "매출(억$)": eok(r["rev"]),
+                        "매출 증가": _pct_kr(_growth(r["rev"], (_year_ago(data["rows"], i) or {}).get("rev"))) if _year_ago(data["rows"], i) else "-",
+                        "영업이익률": f"{r['oi'] / r['rev'] * 100:.1f}%" if r["oi"] is not None and r["rev"] else "-",
+                        "남은 현금(억$)": eok(r["fcf"]),
+                        "영업이익(억$)": eok(r["oi"]),
+                        "순이익(억$)": eok(r["ni"]),
+                        "EPS($)": "-" if r["eps"] is None else f"{r['eps']:.2f}",
+                        "매출총이익률": f"{r['gp'] / r['rev'] * 100:.1f}%" if r["gp"] is not None and r["rev"] else "-",
+                    } for i, r in enumerate(data["rows"])]),
+                    use_container_width=True, hide_index=True,
+                )
+            src_txt = f"SEC 공시 ({data['filed']} 제출분)" if data["src"] == "sec" else f"회사 공시 숫자 ({EARN_BASE_DATE} 저장, {EARN_BASE.get(pick, {}).get('from', '영업이익은 SEC 원본, 나머지는 StockAnalysis 정리본')})"
+            st.caption(f"자료: {src_txt} · 비교 기준은 1년 전 같은 분기" + (" · EPS는 반올림 때문에 0.01달러쯤 다를 수 있습니다" if data["src"] == "base" else ""))
+            if data.get("fin"):
+                st.caption("ℹ️ 은행·보험사는 현금흐름과 외상값의 뜻이 일반 회사와 달라 비교에서 뺐습니다.")
+            if earnings_age(data) > 300:
+                st.warning(f"마지막 분기 보고서가 {now_q['end']} 것입니다. 합병됐거나 상장이 없어진 회사일 수 있습니다.")
+            if why == "no_email":
+                st.info("📅 새 분기 보고서가 나왔을 수 있습니다. 아래 이메일 한 줄을 넣어 두면 자동으로 새 숫자를 받아 옵니다.")
+            elif why in ("blocked", "error"):
+                st.caption("⚠️ 방금 SEC에서 새 숫자를 받지 못해 전에 받은 값을 보여 줍니다.")
+            elif why == "none":
+                st.caption("ℹ️ SEC 목록에 아직 이 종목의 분기 보고서가 없어 저장값을 보여 줍니다.")
+        elif why == "none":
+            st.warning(f"**{pick}**: SEC 목록에 없는 티커입니다. ETF이거나 상장한 지 얼마 안 된 회사일 수 있으니 티커를 다시 확인해 주세요.")
+        elif why == "foreign":
+            st.warning(f"**{pick}**: SEC에 분기 숫자를 미국 기준으로 내지 않는 회사라 분석할 수 없습니다 (TSM, ASML 같은 해외 기업).")
+        elif why == "blocked":
+            st.error("⛔ SEC가 지금 요청을 막고 있습니다. 10분쯤 뒤 다시 검색해 주세요.")
+        elif why == "error":
+            st.error("⛔ SEC에서 자료를 받지 못했습니다. 1분쯤 뒤 다시 검색해 주세요.")
+
+        if why == "no_email":
+            show_sec_guide()
+        if data and sec_mail() and st.button("🔄 SEC에서 새로 받기", use_container_width=True):
+            st.session_state.earn_force = True
+            st.rerun()
+
+    with st.expander("📖 실적 읽는 법 · 한계", expanded=False):
+        st.markdown(
+            """
+            - **📦 매출:** 1년 전보다 늘면 🟢, 늘었지만 속도가 크게 느려지면 🟡, 줄면 🔴
+            - **⚙️ 영업이익률:** 100달러를 팔아 본업에서 몇 달러를 남겼는지입니다. 1년 전보다 1%p 이상 오르면 🟢, 1%p 이상 내리면 🔴
+            - **💵 영업이익:** 본업으로 번 돈입니다. 5% 이상 늘면 🟢, 5% 이상 줄면 🔴. 투자 평가손익이 섞이는 순이익보다 본업을 잘 보여 줍니다. 버핏도 2020년 주주 서한에서 영업이익이 가장 중요하다고 썼습니다. 영업이익을 따로 내지 않는 회사는 순이익으로 봅니다.
+            - **🏦 남은 현금:** 번 현금에서 설비투자를 뺀 돈입니다. 마이너스면 🔴, 1년 전보다 10% 넘게 줄면 🟡
+            - **🧾 외상값 회수 기간:** 물건을 팔고 돈을 받기까지 걸리는 날짜입니다. 1년 전보다 10일 넘게 길어지면 🔴 (자료가 있는 종목만)
+            - **종합 판정:** 🟢 수에서 🔴 수를 뺀 값이 3 이상(항목이 3개뿐이면 2 이상)이면 좋아지는 실적, −1 이하면 나빠지는 신호, 그 사이는 엇갈림입니다.
+
+            **한계**
+            - 숫자만 보고 정한 자동 판정입니다. 일회성 비용은 메타·구글·아마존의 큰 것만 빼 두었고, 검색한 종목은 스스로 걸러 내지 못합니다. 다음 분기 전망도 보지 않습니다.
+            - 미국 회사는 4분기 보고서를 따로 내지 않아, 4분기는 연간에서 앞 세 분기를 뺀 값입니다.
+            - 실적이 좋다고 주가가 오르는 것은 아닙니다. 이 판정이 주가를 맞히는지는 시험하지 않았습니다.
+            - 분기 보고서는 실적 발표보다 며칠에서 몇 주 늦게 SEC에 올라올 수 있습니다.
+            """
+        )
+    n_ask = _market_store()["count"]
+    st.caption(f"🔧 진단: {APP_VERSION} · SEC {'쉬는 중(' + kst_text(_resting('sec'), '%H:%M') + '까지)' if _resting('sec') else ('이메일 있음' if sec_mail() else '이메일 없음')} · 서버 켠 뒤 물은 횟수 SEC {n_ask['sec']} / 야후 {n_ask['yahoo']}")
+
+
+# ==================== MENU 5: 주요 일정 (구글 시트 연동 지원) ====================
 elif menu == "📅 주요일정":
     st.markdown(
         f'<div class="meta-strip">'
@@ -3439,7 +4140,7 @@ elif menu == "📅 주요일정":
 
 
 # ==================== 옵션 업데이트: 화면을 먼저 보여 준 뒤에 받고, 끝나면 화면을 다시 그린다 ====================
-if menu != "📅 주요일정":
+if menu not in ("📅 주요일정", "📊 실적"):
     if st.session_state.do_scan:
         st.session_state.do_scan = False
         opts = _market_store()["opt"]
