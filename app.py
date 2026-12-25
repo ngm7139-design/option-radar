@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 import numpy as np
 import pandas as pd
@@ -10,21 +10,23 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="옵션 감마 채널 레이더 v3",
+    page_title="옵션 감마 채널 레이더 v4",
     page_icon="📡",
     layout="centered",
 )
+
+KST = timezone(timedelta(hours=9))
 
 CORE_TICKERS = ["QQQ", "GOOGL", "ANT", "SPCX", "PLTR", "ANET", "NVDA", "AMZN", "META"]
 TARGET_PLANS = {
     "GOOGL": {"t1": 293.0, "q1": 150, "t2": 300.0, "q2": 150, "note": "단일 비중 축소 1순위"},
     "ANT": {"t1": 158.0, "q1": 100, "t2": 164.0, "q2": 80, "note": "1/5 락업 전 원금 100% 회수"},
-    "SPCX": {"t1": 156.0, "q1": 50, "t2": 160.0, "q2": 50, "note": "$160 콜월 절반 축소"},
+    "SPCX": {"t1": 156.0, "q1": 50, "t2": 160.0, "q2": 50, "note": "$160 콜월 절반 축소 (스타링크 소환장 주의)"},
     "PLTR": {"t1": 210.0, "q1": 50, "t2": 220.0, "q2": 50, "note": "2월 실적 IV 절벽 유의"},
     "ANET": {"t1": 237.5, "q1": 40, "t2": 250.0, "q2": 30, "note": "초박형 유동성 ($220 지지선)"},
     "AMZN": {"t1": 276.0, "q1": 50, "t2": 285.0, "q2": 50, "note": "$275 콜월 소량 트림"},
     "META": {"t1": 748.0, "q1": 20, "t2": None, "q2": 0, "note": "감마 쿠션 최상, 코어 유지"},
-    "NVDA": {"t1": None, "q1": 0, "t2": 152.5, "q2": 50, "note": "코어 유지 ($134 이탈 감시)"},
+    "NVDA": {"t1": None, "q1": 0, "t2": 152.5, "q2": 50, "note": "코어 유지 ($134 이탈·12/28 기소 감시)"},
 }
 
 MACRO_SPECS = [
@@ -32,6 +34,37 @@ MACRO_SPECS = [
     {"key": "US10Y", "label": "미 10년물", "tickers": ["^TNX"], "warn": 4.80, "danger": 5.00, "fmt": "{:.2f}%", "scale_10y": True},
     {"key": "DXY", "label": "달러 (DXY)", "tickers": ["DX-Y.NYB", "DX=F"], "warn": 104.0, "danger": 106.0, "fmt": "{:.2f}", "scale_10y": False},
     {"key": "BRENT", "label": "브렌트유", "tickers": ["BZ=F", "CL=F"], "warn": 85.0, "danger": 90.0, "fmt": "${:.2f}", "scale_10y": False},
+]
+
+INDEX_SPECS = [
+    {"key": "SPX", "label": "S&P 500", "tickers": ["^GSPC", "SPY"], "fmt": "{:,.2f}"},
+    {"key": "NDX", "label": "나스닥 종합", "tickers": ["^IXIC", "QQQ"], "fmt": "{:,.2f}"},
+    {"key": "DJI", "label": "다우존스", "tickers": ["^DJI", "DIA"], "fmt": "{:,.2f}"},
+    {"key": "SOX", "label": "필라델피아 반도체", "tickers": ["^SOX", "SOXX"], "fmt": "{:,.2f}"},
+    {"key": "HYG", "label": "하이일드(HYG)", "tickers": ["HYG"], "fmt": "${:,.2f}"},
+]
+
+# 대화 및 노트북 기반 2026.12 – 2027.07 핵심 매크로·이벤트 캘린더 (미국 현지 기준)
+EVENT_CALENDAR = [
+    {"date": "2026-12-28", "cat": "정책·지정학", "imp": "🔴 최상", "title": "싱가포르 법원 '메가스피드' 형사 기소", "tickers": "NVDA, QQQ", "check": "엔비디아 칩 밀수 헤드라인에 $140 자석·$134 감마 플립 방어 여부 확인"},
+    {"date": "2026-12-29", "cat": "옵션·세금", "imp": "🟠 상", "title": "한국 2026년 해외주식 결제 마감일", "tickers": "GOOGL, ANT, SPCX", "check": "연도별 과세 구분 주문 마무리 · 1차 분할 매도 우선 점검"},
+    {"date": "2026-12-30", "cat": "거시·연준", "imp": "🔴 최상", "title": "12월 FOMC 의사록 공개", "tickers": "QQQ, 전 종목", "check": "2027년 3회 인상을 찍은 위원 8명의 논리 및 비둘기파 비중 확인"},
+    {"date": "2027-01-04", "cat": "락업·실적", "imp": "🔴 최상", "title": "ANT 1차 락업 직전 최종 익절 데드라인 / MA 데이터센터 투표", "tickers": "ANT, 빅테크", "check": "ANT 원금 100% 회수(180주) 완료 여부 · 트럼프 칩 통제법 서명/거부권 기한"},
+    {"date": "2027-01-05", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 1차 보호예수(락업) 해제 (3.03억 주)", "tickers": "ANT", "check": "$140 단기 풋월 지지 vs $125(Max Pain)·$100 대형 풋월 테스트"},
+    {"date": "2027-01-08", "cat": "거시·연준", "imp": "🔴 최상", "title": "[핵심 주] 미국 12월 고용 보고서 / 텍사스 주의회 개원", "tickers": "QQQ, 전 종목", "check": "11월(-6,000명) 이어 2개월 연속 감소 여부 · 텍사스 데이터센터 전력 규제안"},
+    {"date": "2027-01-13", "cat": "거시·연준", "imp": "🔴 최상", "title": "[핵심 주] 미국 12월 CPI 발표", "tickers": "QQQ, 10년물", "check": "연초 가격 인상(January Reset)·주거 제외 근원 서비스 물가 가속 여부"},
+    {"date": "2027-01-14", "cat": "거시·연준", "imp": "🟠 상", "title": "[핵심 주] 뉴욕 연준 RMP(월 $100억) 1차 종료 / 한은 금통위", "tickers": "QQQ, 달러/원", "check": "단기국채 매입(RMP) 규모 증액 여부 및 한국은행 기준금리 결정"},
+    {"date": "2027-01-15", "cat": "옵션·세금", "imp": "🔴 최상", "title": "1월 월물 옵션 만기 (대형 풋 집중)", "tickers": "QQQ, NVDA, GOOGL, ANT", "check": "NVDA(1/15 풋 급증)·GOOGL($300 콜월·풋 집중)·QQQ 최대 OI 수급 소화"},
+    {"date": "2027-01-19", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 2차 락업 해제 (3.53억 주)", "tickers": "ANT", "check": "1/22·1/29 만기 풋 P/C 급증 구간(1.95~3.12) 변동성 확인"},
+    {"date": "2027-01-22", "cat": "락업·실적", "imp": "🟠 상", "title": "SpaceX(SPCX) 실적(예정) / USTR 과잉설비 관세 청문회", "tickers": "SPCX, QQQ", "check": "SPCX CapEx($830~880억) 부담·스타링크 의회 소환장 리스크 점검"},
+    {"date": "2027-01-27", "cat": "거시·연준", "imp": "🔴 최상", "title": "1월 FOMC 금리 결정 (점도표 없음)", "tickers": "QQQ, 전 종목", "check": "추가 25bp 인상(선물 80%대 반영) vs 동결 · 워시 의장 3월 인상 시사 여부"},
+    {"date": "2027-01-28", "cat": "거시·연준", "imp": "🟠 상", "title": "미국 12월 PCE 물가 발표", "tickers": "QQQ, 10년물", "check": "11월(3.8% / 근원 3.4%) 대비 둔화 여부 — 3월 FOMC 방향 가늠"},
+    {"date": "2027-02-01", "cat": "락업·실적", "imp": "🔴 최상", "title": "팔란티어(PLTR) Q4 실적 발표 (장 마감 후 예정)", "tickers": "PLTR", "check": "2월물 IV 절벽(+12.2%p) 분출 · TCV 성장 회복 여부 · $180 감마 플립 관찰"},
+    {"date": "2027-02-02", "cat": "락업·실적", "imp": "🟠 상", "title": "앤트로픽(ANT) 3차 락업 해제 (3.53억 주)", "tickers": "ANT", "check": "연속 3차 락업 소화 완료 후 진바닥 형성 여부 확인"},
+    {"date": "2027-02-04", "cat": "락업·실적", "imp": "🔴 최상", "title": "빅테크 Q4 실적 시즌 핵심 (GOOGL·AMZN·META·NVDA)", "tickers": "GOOGL, AMZN, META, NVDA, ANET", "check": "2027~28 CapEx 성장률(140%→120%↓)·FCF 흑자 복귀·NVDA DSO 60일·IT EPS 43%"},
+    {"date": "2027-02-15", "cat": "정책·지정학", "imp": "🟠 상", "title": "해외 데이터센터 대중국 라이선스 마감 (2월 중순)", "tickers": "NVDA, ANET, 클라우드", "check": "동남아 등 해외 연산 우회 접근 차단 강도 및 실적 추정치 영향"},
+    {"date": "2027-03-19", "cat": "옵션·세금", "imp": "🟠 상", "title": "1분기 분기물 옵션 만기 (네 마녀의 날)", "tickers": "QQQ, ANT", "check": "QQQ 3/19 $670 풋(17만 계약) 초대형 기관 헤지 해소 여부"},
+    {"date": "2027-07-10", "cat": "정책·지정학", "imp": "🟡 중", "title": "미·중 부산 무역 휴전 6개월 연장 만료", "tickers": "NVDA, QQQ", "check": "1/10에서 6개월 연장됨. 단, 그 전 미 의회 '계열사 규정' 법제화 여부 상시 감시"},
 ]
 
 
@@ -122,6 +155,7 @@ def _fetch_one_macro(spec: dict) -> dict:
                 "danger": spec["danger"],
                 "status": status,
                 "level": level,
+                "last_date": str(closes.index[-1].date()),
             }
         except Exception:
             continue
@@ -132,6 +166,73 @@ def _fetch_one_macro(spec: dict) -> dict:
 def fetch_macro_alerts() -> list[dict]:
     with ThreadPoolExecutor(max_workers=4) as ex:
         return list(ex.map(_fetch_one_macro, MACRO_SPECS))
+
+
+def _fetch_one_index(spec: dict) -> dict:
+    for sym in spec["tickers"]:
+        try:
+            tk = yf.Ticker(sym)
+            hist = tk.history(period="5d")
+            if hist is None or hist.empty:
+                continue
+            closes = hist["Close"].dropna()
+            if closes.empty:
+                continue
+            val = float(closes.iloc[-1])
+            prev = float(closes.iloc[-2]) if len(closes) >= 2 else val
+            chg_pct = ((val - prev) / prev * 100.0) if prev else 0.0
+            return {
+                "key": spec["key"],
+                "label": spec["label"],
+                "symbol": sym,
+                "ok": True,
+                "val": val,
+                "val_str": spec["fmt"].format(val),
+                "chg_pct": chg_pct,
+                "last_date": str(closes.index[-1].date()),
+            }
+        except Exception:
+            continue
+    return {"key": spec["key"], "label": spec["label"], "ok": False}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_market_indices() -> list[dict]:
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        return list(ex.map(_fetch_one_index, INDEX_SPECS))
+
+
+def _extract_news_item(item: dict) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    content = item.get("content") if isinstance(item.get("content"), dict) else item
+    title = content.get("title") or item.get("title")
+    if not title:
+        return None
+    provider = content.get("provider")
+    pub = provider.get("displayName") if isinstance(provider, dict) else (item.get("publisher") or "Yahoo Finance")
+    url_obj = content.get("canonicalUrl") or content.get("clickThroughUrl")
+    link = url_obj.get("url") if isinstance(url_obj, dict) else (item.get("link") or "")
+    pub_date = content.get("pubDate") or ""
+    if pub_date:
+        pub_date = str(pub_date)[:10]
+    return {"title": title, "publisher": pub, "link": link, "date": pub_date}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_ticker_news(symbol: str, limit: int = 3) -> list[dict]:
+    try:
+        raw = yf.Ticker(symbol).news or []
+        out = []
+        for item in raw:
+            parsed = _extract_news_item(item)
+            if parsed:
+                out.append(parsed)
+            if len(out) >= limit:
+                break
+        return out
+    except Exception:
+        return []
 
 
 def compute_hv20(closes: pd.Series) -> tuple[float | None, int]:
@@ -203,10 +304,12 @@ def get_ticker_meta(symbol: str):
             pass
 
         hv20, hv_days = (None, 0)
+        last_date = ""
         if hist is not None and not hist.empty:
             closes = hist["Close"].dropna()
             if not closes.empty:
                 hv20, hv_days = compute_hv20(closes)
+                last_date = str(closes.index[-1].date())
                 if spot is None:
                     spot = float(closes.iloc[-1])
                 if prev_close is None:
@@ -224,6 +327,7 @@ def get_ticker_meta(symbol: str):
             "chg_pct": float(chg_pct),
             "hv20": hv20,
             "hv_days": hv_days,
+            "last_date": last_date,
             "expirations": expirations,
         }
     except Exception:
@@ -531,13 +635,16 @@ def _scan_one_ticker(symbol: str):
 
     plan = TARGET_PLANS.get(symbol, {})
     t1 = plan.get("t1")
+    t2 = plan.get("t2")
     t1_gap = ((t1 - spot) / spot * 100.0) if t1 else None
+    t2_gap = ((t2 - spot) / spot * 100.0) if t2 else None
 
     return {
         "symbol": symbol,
         "ok": True,
         "spot": spot,
         "chg_pct": meta["chg_pct"],
+        "last_date": meta.get("last_date", ""),
         "hv20": hv20,
         "regime": regime,
         "call_wall": multi["call_wall"],
@@ -552,7 +659,9 @@ def _scan_one_ticker(symbol: str):
         "vrp": vrp,
         "ref_expiry": ref_exp,
         "t1": t1,
+        "t2": t2,
         "t1_gap": t1_gap,
+        "t2_gap": t2_gap,
     }
 
 
@@ -562,15 +671,103 @@ def scan_core_tickers():
         return list(ex.map(_scan_one_ticker, CORE_TICKERS))
 
 
+def get_calendar_rows():
+    today_kst = datetime.now(KST).date()
+    rows = []
+    for ev in EVENT_CALENDAR:
+        ev_date = datetime.strptime(ev["date"], "%Y-%m-%d").date()
+        diff = (ev_date - today_kst).days
+        if diff > 0:
+            dday = f"D-{diff}"
+        elif diff == 0:
+            dday = "🔥 D-DAY"
+        else:
+            dday = f"종료 ({abs(diff)}일 전)"
+        rows.append({**ev, "diff": diff, "dday": dday})
+    rows.sort(key=lambda x: x["date"])
+    return rows
+
+
+def build_close_briefing_text(indices: list[dict], macros: list[dict], scan_rows: list[dict], cal_rows: list[dict]) -> str:
+    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
+    valid_idx = [x for x in indices if x.get("ok")]
+    trade_date = valid_idx[0]["last_date"] if valid_idx else "최신 마감"
+    valid_scan = [r for r in scan_rows if r.get("ok")]
+    qqq = next((r for r in valid_scan if r["symbol"] == "QQQ"), None)
+    holdings = [r for r in valid_scan if r["symbol"] != "QQQ"]
+
+    lines = [
+        f"[미국장 마감 자동 브리핑 | 기준 거래일: {trade_date} | 생성: {now_str}]",
+        "",
+        "1. 미국 주요 지수 & 신용",
+    ]
+    for x in valid_idx:
+        lines.append(f"  - {x['label']}: {x['val_str']} ({x['chg_pct']:+.2f}%)")
+
+    lines.append("")
+    lines.append("2. 거시 4대 경보선")
+    for m in macros:
+        if m.get("ok"):
+            lines.append(f"  - {m['status']} {m['label']}: {m['val_str']} ({m['chg_pct']:+.2f}%)")
+
+    lines.append("")
+    lines.append("3. QQQ 마스터 옵션 레짐")
+    if qqq:
+        zg_s = f"${qqq['zero_gamma']:,.1f} ({qqq['zg_gap']:+.1f}%)" if qqq["zero_gamma"] is not None else "미산출"
+        lines.append(
+            f"  - {qqq['regime']} | QQQ ${qqq['spot']:,.2f} ({qqq['chg_pct']:+.2f}%) | "
+            f"Call Wall ${qqq['call_wall']:,.1f} · Zero Gamma {zg_s} · Put Wall ${qqq['put_wall']:,.1f}"
+        )
+
+    lines.append("")
+    lines.append("4. 보유 8종목 마감 요약 & 액션 트리거")
+    if holdings:
+        sorted_h = sorted(holdings, key=lambda r: r["chg_pct"], reverse=True)
+        top_up = sorted_h[:2]
+        top_dn = sorted_h[-2:]
+        lines.append("  - 강세 상위: " + ", ".join([f"{r['symbol']} ${r['spot']:.2f}({r['chg_pct']:+.2f}%)" for r in top_up]))
+        lines.append("  - 약세/보합: " + ", ".join([f"{r['symbol']} ${r['spot']:.2f}({r['chg_pct']:+.2f}%)" for r in top_dn]))
+
+        t1_hits = [r for r in holdings if r["t1_gap"] is not None and r["t1_gap"] <= 1.5]
+        neg_hits = [r for r in holdings if r["regime"].startswith("🔴")]
+        cheap_hits = [r for r in holdings if r["iv_badge"].startswith("💎")]
+
+        if t1_hits:
+            lines.append("  - 🎯 1차 목표 매도가 도달/근접(+1.5% 이내): " + ", ".join([f"{r['symbol']}(${r['spot']:.1f} / 목표 ${r['t1']:.1f})" for r in t1_hits]))
+        else:
+            lines.append("  - 🎯 1차 목표 매도가 근접 종목 없음")
+
+        if neg_hits:
+            lines.append("  - 🚨 네거티브 감마 경고: " + ", ".join([f"{r['symbol']}(ZG ${r['zero_gamma']:.1f})" for r in neg_hits if r["zero_gamma"]]))
+        else:
+            lines.append("  - 🟢 보유 8종목 중 네거티브 감마 이탈 종목 없음")
+
+        if cheap_hits:
+            lines.append("  - 💎 옵션 저평가(헤지 가성비 우수): " + ", ".join([f"{r['symbol']}(IV {r['atm_iv']:.1f}%/HV {r['hv20']:.1f}%)" for r in cheap_hits if r.get("hv20")]))
+
+    lines.append("")
+    lines.append("5. 향후 10일 이내 핵심 일정")
+    soon = [c for c in cal_rows if 0 <= c["diff"] <= 10]
+    if soon:
+        for c in soon:
+            lines.append(f"  - [{c['dday']} | {c['date']}] {c['title']} ({c['tickers']}) → {c['check']}")
+    else:
+        lines.append("  - 향후 10일 내 등록된 대형 일정 없음 (캘린더 탭에서 중기 일정 확인)")
+
+    lines.append("")
+    lines.append("※ 참고용 자동 브리핑이며 최종 투자 판단과 책임은 본인에게 있습니다.")
+    return "\n".join(lines)
+
+
 # ==================== 메인 앱 UI ====================
 head_l, head_r = st.columns([4, 1])
-head_l.title("📡 옵션 감마 채널 레이더 v3")
+head_l.title("📡 옵션 감마 채널 레이더 v4")
 if head_r.button("🔄 갱신", use_container_width=True):
     st.cache_data.clear()
     st.rerun()
-st.caption("거시 4대 경보선 + QQQ 마스터 신호등 + 전 만기 통합 GEX(0–45일) + IV/HV20 평가")
+st.caption("거시 4대 경보선 + QQQ 마스터 + 전 만기 GEX + 마감 자동 브리핑 + 매크로 캘린더")
 
-# 1. [신규 4번] 거시 4대 경보선 상단 미니 바
+# 1. 거시 4대 경보선 상단 미니 바
 macro_data = fetch_macro_alerts()
 danger_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 2)
 warn_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 1)
@@ -612,7 +809,8 @@ if qqq_row:
     else:
         st.success(f"🟢 **QQQ 마스터: 양의 감마 박스권** | **${q_spot:,.2f}** ({qqq_row['chg_pct']:+.2f}%) · 채널 **${q_pw:,.1f} – ${q_cw:,.1f}** · ZG **{q_zg_str}**{q_vrp_str}")
 
-tab1, tab2 = st.tabs(["📊 9종목 통합 스캐너", "🔍 종목 정밀 분석 (자유 검색)"])
+cal_rows = get_calendar_rows()
+tab1, tab2, tab3, tab4 = st.tabs(["📊 9종목 스캐너", "🔍 정밀 분석", "📰 마감 브리핑", "📅 매크로 캘린더"])
 
 # ==================== TAB 1: 9종목 통합 스캐너 ====================
 with tab1:
@@ -656,7 +854,6 @@ with tab1:
     if table_data:
         st.dataframe(pd.DataFrame(table_data), use_container_width=True, hide_index=True)
 
-        # 하방 감마 쿠션 비교 차트
         zg_rows = [r for r in valid_rows if r["zg_gap"] is not None]
         if zg_rows:
             zg_df = pd.DataFrame(zg_rows).sort_values("zg_gap", ascending=False)
@@ -760,7 +957,6 @@ with tab2:
     if res["holiday_fallback"]:
         st.info("휴장일 또는 장외 시간으로 일부 IV 값이 비어 있어 기본 변동성 보정을 적용했습니다.")
 
-    # 핵심 6대 지표
     m1, m2, m3 = st.columns(3)
     cw_gap = (res["call_wall"] - spot) / spot * 100.0
     pw_gap = (res["put_wall"] - spot) / spot * 100.0
@@ -779,12 +975,11 @@ with tab2:
     m5.metric("Max Pain / Net GEX", f"${res['max_pain']:,.1f}", f"GEX {res['net_gex']:+.1f}M")
     m6.metric("P/C (OI / 거래량)", f"{res['oi_pc']:.2f} / {res['vol_pc']:.2f}", f"OI {res['tot_oi']:,}")
 
-    # [신규 5번] HV20 대비 ATM IV 고저평가 배지 & ±5% OTM 스큐 카드
     iv_badge, vrp, iv_desc = classify_iv_hv(res["atm_iv"], hv20)
     v1, v2, v3 = st.columns(3)
     v1.metric("ATM IV (기준 만기)", f"{res['atm_iv']:.1f}%", f"{ref_expiry}")
     if hv20 is not None:
-        v2.metric(f"HV20 (실현변동성)", f"{hv20:.1f}%", f"VRP {vrp:+.1f}%p")
+        v2.metric("HV20 (실현변동성)", f"{hv20:.1f}%", f"VRP {vrp:+.1f}%p")
     else:
         v2.metric("HV20 (실현변동성)", "—", "데이터 부족")
 
@@ -802,7 +997,6 @@ with tab2:
     else:
         st.info(f"**옵션 가격 평가: {iv_badge}** — {iv_desc}")
 
-    # 감마 레짐 배너
     regime_badge = classify_regime(spot, res["call_wall"], res["zero_gamma"], res["net_gex"])
     if regime_badge.startswith("🔴"):
         st.error(f"🔴 **네거티브 감마 구간** ({res['mode']}) — 딜러 헤지가 변동성을 증폭시키는 구간")
@@ -817,7 +1011,6 @@ with tab2:
         t2_txt = f"2차 ${plan['t2']} ({plan['q2']}주)" if plan["t2"] else "2차 없음"
         st.info(f"🎯 **내 목표 매도가 ({ticker}):** {t1_txt} · {t2_txt} | {plan['note']}")
 
-    # 차트 1: 수평 옵션 채널 맵
     fig_map = go.Figure()
     fig_map.add_shape(
         type="rect", x0=res["em_low"], x1=res["em_high"], y0=-0.25, y1=0.25,
@@ -854,7 +1047,6 @@ with tab2:
     )
     st.plotly_chart(fig_map, use_container_width=True)
 
-    # 차트 2: 행사가별 Net GEX 감마 프로파일
     view_df = res["near_df"]
     view_df = view_df[(view_df["strike"] >= spot * 0.80) & (view_df["strike"] <= spot * 1.20)]
 
@@ -878,7 +1070,6 @@ with tab2:
     )
     st.plotly_chart(fig_gex, use_container_width=True)
 
-    # 차트 3: 행사가별 콜/풋 미결제(OI) 벽
     fig_oi = go.Figure()
     fig_oi.add_trace(go.Bar(x=view_df["strike"], y=view_df["c_oi"], name="콜 OI (저항)", marker_color="#ef4444"))
     fig_oi.add_trace(go.Bar(x=view_df["strike"], y=-view_df["p_oi"], name="풋 OI (지지)", marker_color="#22c55e"))
@@ -895,7 +1086,6 @@ with tab2:
     )
     st.plotly_chart(fig_oi, use_container_width=True)
 
-    # 차트 4 & 5: 만기별 IV 기간 구조 (HV20 기준선 오버레이) & P/C 비교
     if not term_df.empty and len(term_df) >= 2:
         st.subheader("📈 만기별 IV 기간 구조 & P/C 비교")
 
@@ -965,4 +1155,120 @@ with tab2:
             }),
             use_container_width=True,
             hide_index=True,
+        )
+
+# ==================== TAB 3: 장 마감 자동 브리핑 ====================
+with tab3:
+    st.subheader("📰 미국장 마감 자동 브리핑")
+    indices = fetch_market_indices()
+
+    idx_cols = st.columns(len(indices))
+    for i, idx_item in enumerate(indices):
+        if idx_item.get("ok"):
+            idx_cols[i].metric(idx_item["label"], idx_item["val_str"], f"{idx_item['chg_pct']:+.2f}%")
+        else:
+            idx_cols[i].metric(idx_item["label"], "—", "조회실패")
+
+    # 오늘 장 종합 판독 카드
+    valid_h = [r for r in scan_results if r.get("ok") and r["symbol"] != "QQQ"]
+    t1_hits = [r for r in valid_h if r["t1_gap"] is not None and r["t1_gap"] <= 1.5]
+    neg_hits = [r for r in valid_h if r["regime"].startswith("🔴")]
+    imminent_7d = [c for c in cal_rows if 0 <= c["diff"] <= 7]
+
+    b_col1, b_col2 = st.columns(2)
+    with b_col1:
+        if t1_hits:
+            st.warning(
+                "🎯 **1차 목표가 도달/근접:** "
+                + ", ".join([f"{r['symbol']} (${r['spot']:.1f} / 목표 ${r['t1']:.1f})" for r in t1_hits])
+            )
+        else:
+            st.info("🎯 **1차 목표가 도달/근접 종목 없음** (+1.5% 기준)")
+
+    with b_col2:
+        if neg_hits:
+            st.error(
+                "🚨 **네거티브 감마 경고:** "
+                + ", ".join([f"{r['symbol']} (ZG ${r['zero_gamma']:.1f})" for r in neg_hits if r["zero_gamma"]])
+            )
+        else:
+            st.success("🟢 **보유 8종목 전원 양의 감마 유지 중**")
+
+    if imminent_7d:
+        st.warning(
+            "⏰ **7일 내 임박 이벤트:** "
+            + " · ".join([f"[{c['dday']}] {c['title']}" for c in imminent_7d])
+        )
+
+    st.markdown("##### 📋 원클릭 복사용 마감 브리핑 (우측 상단 아이콘으로 복사)")
+    briefing_text = build_close_briefing_text(indices, macro_data, scan_results, cal_rows)
+    st.code(briefing_text, language="markdown")
+
+    st.markdown("##### 🗞️ 보유 종목 최신 야후 파이낸스 헤드라인")
+    news_ticker = st.selectbox("헤드라인 볼 종목 선택", CORE_TICKERS, index=1, key="news_tk")
+    news_items = fetch_ticker_news(news_ticker, limit=5)
+    if news_items:
+        for n in news_items:
+            date_tag = f"`{n['date']}` " if n["date"] else ""
+            if n["link"]:
+                st.markdown(f"- {date_tag}**[{n['title']}]({n['link']})** *(출처: {n['publisher']})*")
+            else:
+                st.markdown(f"- {date_tag}**{n['title']}** *(출처: {n['publisher']})*")
+    else:
+        st.caption("현재 조회되는 최신 헤드라인이 없습니다.")
+
+# ==================== TAB 4: 매크로 · 이벤트 캘린더 ====================
+with tab4:
+    st.subheader("📅 2026.12 – 2027.07 핵심 매크로 · 락업 · 실적 캘린더")
+    st.caption("미국 현지 기준 날짜 · 한국시간(KST) 기준 D-Day 자동 계산")
+
+    hot_events = [c for c in cal_rows if 0 <= c["diff"] <= 14]
+    if hot_events:
+        st.markdown("##### 🔥 향후 14일 이내 집중 경계 일정")
+        for ev in hot_events:
+            msg = f"**[{ev['dday']} | {ev['date']}] {ev['title']}** ({ev['tickers']}) — {ev['check']}"
+            if ev["imp"].startswith("🔴"):
+                st.error(msg)
+            else:
+                st.warning(msg)
+
+    f_col1, f_col2 = st.columns([3, 1])
+    cats = ["거시·연준", "락업·실적", "정책·지정학", "옵션·세금"]
+    picked_cats = f_col1.multiselect("카테고리 필터", cats, default=cats)
+    hide_past = f_col2.checkbox("지난 일정 숨김", value=True)
+
+    filtered_cal = [
+        c for c in cal_rows
+        if c["cat"] in picked_cats and (not hide_past or c["diff"] >= 0)
+    ]
+
+    if filtered_cal:
+        cal_df = pd.DataFrame([
+            {
+                "D-Day": c["dday"],
+                "날짜": c["date"],
+                "중요도": c["imp"],
+                "구분": c["cat"],
+                "일정": c["title"],
+                "영향 종목": c["tickers"],
+                "핵심 체크포인트": c["check"],
+            }
+            for c in filtered_cal
+        ])
+        st.dataframe(cal_df, use_container_width=True, hide_index=True)
+    else:
+        st.info("선택한 조건에 해당하는 일정이 없습니다.")
+
+    with st.expander("🧭 노트북 통합 거시·신용 3단계 검증 기준선 (v3.3)"):
+        st.markdown(
+            """
+            - **신용 전이 경보선 (FRED 공식 지수 기준):**
+              - 🟢 안정(재투입): HY OAS **350bp 하회** + CCC OAS **1,200bp 이하** + 코어위브 CDS **1,000bp 하회**
+              - 🟠 경계(현 구간): HY OAS **370–450bp** + CCC **1,200–1,450bp** → 현금 버퍼 45–50% 유지
+              - 🔴 방어 고정: HY OAS **450–500bp 돌파** 또는 CCC **1,500bp 상회 고착**
+            - **거시·금리·실적 판별선:**
+              - **미 10년물 국채금리:** 4.8% 하회 안착(우호) vs **5.0% 상회 고착**(밸류에이션 압박)
+              - **브렌트유:** **$85 하회 안착**(인플레 완화) vs $90 재돌파
+              - **1월 말–2월 Q4 실적 검증:** 빅테크 2027–28 CapEx 성장률 · FCF 흑자 복귀 · **엔비디아 DSO 60일 이하 복귀** · FactSet 2027 IT EPS 성장률 **43% 방어 여부**
+            """
         )
