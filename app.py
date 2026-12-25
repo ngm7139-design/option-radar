@@ -21,7 +21,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v6.7"
+APP_VERSION = "v6.8"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -1518,6 +1518,99 @@ def _analyze_chain(table: pd.DataFrame, fallback_iv: float, spot: float, expiry:
         return None
 
 
+# ==================== 옵션 기준 매수 검토가 ====================
+# 옵션이 예상하는 하락폭(1σ)의 0.5~1.5배 아래 구간에서 풋 미결제가 가장 많은 가격. 바닥이 그 구간 안이면 바닥을 그대로 쓴다.
+# 업데이트할 때 한 번 정하고 다음 업데이트까지 고정한다. 주가를 따라 같이 내려가면 영영 닿지 않기 때문이다.
+BUY_NEAR, BUY_FAR = 0.5, 1.5
+# 같은 거리에 지정가를 걸었을 때 기한 안에 실제로 닿은 비율(%). 거리 단위는 1σ.
+# SPY·GOOGL·AMZN·META·NVDA·PLTR 일봉(2010~2026-12-24)으로 직접 센 값이며, 단기와 중장기가 거의 같아 하나로 합쳤다.
+TOUCH_DIST = (0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
+TOUCH_PCT = (100, 84, 68, 47, 32, 22, 15, 10, 4, 1)
+
+
+def _buy_price(r: dict, spot: float, below: float | None = None) -> float:
+    """만기 하나의 매수 검토가. below를 주면 그보다 낮은 값만 고른다 (중장기가 단기보다 높아지지 않게)."""
+    unit = r["em_pct"] / 100.0
+    lo, hi = spot * max(1 - BUY_FAR * unit, 0.02), spot * max(1 - BUY_NEAR * unit, 0.05)
+    mid = spot * max(1 - unit, 0.05)
+    if below is not None:
+        hi, mid = min(hi, below * 0.995), min(mid, below * 0.995)
+    if lo <= r["floor"] <= hi:
+        return float(r["floor"])
+    near = r["near_df"]
+    walls = near[(near["strike"] >= lo) & (near["strike"] <= hi) & (near["p_oi"] > 0)]
+    if r["low_liquidity"] or walls.empty:
+        return round(mid, 2)
+    return float(walls.loc[walls["p_oi"].idxmax(), "strike"])
+
+
+def make_buy_plan(short_r: dict, long_r: dict, spot: float) -> dict:
+    s = _buy_price(short_r, spot)
+    plan = {"spot": spot, "s": (s, short_r["expiry"])}
+    if long_r["expiry"] != short_r["expiry"]:
+        plan["l"] = (_buy_price(long_r, spot, below=s), long_r["expiry"])
+    return plan
+
+
+def buy_view(r: dict, spot: float, key: str) -> dict | None:
+    """정해 둔 매수 검토가를 지금 주가와 비교한다. 옵션 값이 없거나 만기가 지났으면 None."""
+    price, expiry = (r.get("buy") or {}).get(key) or (None, "")
+    if not price or not r.get("price_live", True) or expiry < datetime.now(US_TZ).date().isoformat():
+        return None
+    out = {"price": f"${price:,.1f}" if price >= 20 else f"${price:,.2f}", "until": f"{int(expiry[5:7])}/{int(expiry[8:10])}"}
+    if spot <= price:
+        return {**out, "gap": "도달", "odds": "이미 닿았습니다"}
+    unit = r["atm_iv"] / 100.0 * math.sqrt(get_dte(expiry) / 365.0)
+    pct = float(np.interp((1 - price / spot) / unit, TOUCH_DIST, TOUCH_PCT)) if unit > 0 else 0.0
+    odds = f"약 {max(int(round(pct / 5.0)) * 5, 5)}%" if pct >= 5 else "5% 미만"
+    return {**out, "gap": f"{(price - spot) / spot * 100.0:+.1f}%", "odds": f"과거 닿은 비율 {odds}"}
+
+
+def buy_cell_html(short_r: dict, long_r: dict, spot: float) -> str:
+    """관심종목 카드에 넣는 한 줄."""
+    parts = [
+        f'{name} {v["price"]} <span style="color:#94a3b8; font-weight:500;">({v["gap"]})</span>'
+        for name, v in (("단기", buy_view(short_r, spot, "s")), ("중장기", buy_view(long_r, spot, "l"))) if v
+    ]
+    if not parts:
+        return ""
+    return (
+        '<div class="stock-cell" style="grid-column:1/-1;"><span class="stock-cell-label">🛒 매수 검토가 (추천 아님 · 지금 주가와 차이)</span>'
+        f'<span class="stock-cell-val">{" · ".join(parts)}</span></div>'
+    )
+
+
+def buy_box_html(symbol: str, short_r: dict, long_r: dict, spot: float, sma200: float | None) -> str:
+    """종목검색 화면의 매수 검토가 상자."""
+    views = [
+        (name, v) for name, v in (("⚡ 단기", buy_view(short_r, spot, "s")), ("🏔️ 중장기", buy_view(long_r, spot, "l"))) if v
+    ]
+    if not views:
+        return ""
+    cells = "".join(
+        f'<div class="stock-cell"><span class="stock-cell-label">{name} · {v["until"]} 만기까지</span>'
+        f'<span class="stock-cell-val" style="font-size:16px;">{v["price"]} <span style="font-size:12.5px; color:#94a3b8;">({v["gap"]})</span></span>'
+        f'<span class="stock-cell-label" style="margin:2px 0 0 0;">{v["odds"]}</span></div>'
+        for name, v in views
+    )
+    notes = []
+    if spot < short_r["floor"]:
+        notes.append(f"🔴 지금 단기 바닥(${short_r['floor']:,.1f}) 아래입니다. 바닥이 깨진 뒤라 이 가격의 근거가 약합니다.")
+    if sma200 and spot < sma200:
+        notes.append("⚠️ 200일선 아래입니다. 과거 시험에서는 이런 때 닿은 뒤 3개월 안에 더 깊이 빠졌습니다 (중앙값 −11%, 200일선 위에서는 −7%).")
+    if short_r.get("iv_est"):
+        notes.append("🔁 변동성을 추정해 계산한 값이라 평소보다 정확도가 낮습니다.")
+    if short_r.get("low_liquidity"):
+        notes.append("⚠️ 옵션 거래가 얇아 풋이 쌓인 가격 대신 예상 하락폭만으로 정했습니다.")
+    note_html = "".join(f'<div style="font-size:12px; color:#fbbf24; margin-top:6px; line-height:1.5;">{html.escape(t)}</div>' for t in notes)
+    return (
+        f'<div class="stock-card"><div style="font-size:13.5px; font-weight:700; margin-bottom:8px;">🛒 {html.escape(symbol)} 매수 검토가 '
+        f'<span style="font-size:11.5px; color:#94a3b8; font-weight:500;">옵션 값으로 계산한 참고 가격 · 추천 아님</span></div>'
+        f'<div class="stock-grid">{cells}</div>{note_html}'
+        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">주가 ${short_r["buy"]["spot"]:,.2f}일 때 정한 값 ({html.escape(short_r.get("scan_time", ""))}) · 다음 업데이트까지 고정</div></div>'
+    )
+
+
 LIVE_TAG = {"source": "최신 옵션 스캔 (Yahoo 추정 · 15분 지연)", "opt_state": "live"}
 
 
@@ -1529,11 +1622,11 @@ def option_fresh(ts: float) -> bool:
 
 
 # ---------- ① 야후 ----------
-def _yahoo_chain(symbol: str, expiry: str, tk=None) -> tuple[tuple | None, str]:
+def _yahoo_chain(symbol: str, expiry: str, tk=None, listed: bool = False) -> tuple[tuple | None, str]:
     """만기표 1장 = 요청 1번. (예전에는 만기 목록까지 매번 다시 받아 2번이었다)"""
     store = _market_store()
     hit = store["chain"].get((symbol, expiry))
-    if hit and option_fresh(hit["ts"]):
+    if hit and (option_fresh(hit["ts"]) or (listed and hit["ts"] >= last_data_change())):
         return hit["table"], "ok"
     try:
         if tk is None:
@@ -1672,7 +1765,7 @@ def _occ_chains(symbol: str, hv20: float | None) -> tuple[dict | None, str]:
 
 
 # ---------- 순서대로 묻기 ----------
-def _make_entry(chains: dict, state: str, spot: float, ts: float) -> dict | None:
+def _make_entry(chains: dict, state: str, spot: float, ts: float, buy: dict | None = None) -> dict | None:
     tag = dict(LIVE_TAG) if state == "live" else {
         "source": f"OCC 공식 미결제약정 (전 거래일 결제 기준) · {chains['iv_note']}으로 추정",
         "opt_state": "occ", "iv_est": True,
@@ -1681,7 +1774,7 @@ def _make_entry(chains: dict, state: str, spot: float, ts: float) -> dict | None
     lr = _analyze_chain(chains["l"][1], chains["l"][2], spot, chains["l"][0], True, tag) if chains["l"][0] != chains["s"][0] else sr
     if not sr or not lr:
         return None
-    return {"state": state, "ts": ts, "when": kst_text(ts), "spot": spot, "short": sr, "long": lr, "chains": chains}
+    return {"state": state, "ts": ts, "when": kst_text(ts), "spot": spot, "short": sr, "long": lr, "chains": chains, "buy": buy or make_buy_plan(sr, lr, spot)}
 
 
 def _ask_options(symbol: str, spot: float, hv20: float | None) -> dict | None:
@@ -1693,6 +1786,7 @@ def _ask_options(symbol: str, spot: float, hv20: float | None) -> dict | None:
         if entry:
             store["iv"][symbol] = {"ts": now, "s": entry["short"]["atm_iv"] / 100.0, "l": entry["long"]["atm_iv"] / 100.0}
             store["fail"].pop(symbol, None)
+            store["empties"] = 0
             return entry
         why = "empty" if why == "ok" else why
         if why in ("blocked", "error"):
@@ -1707,6 +1801,11 @@ def _ask_options(symbol: str, spot: float, hv20: float | None) -> dict | None:
             return entry
         if occ_why in ("blocked", "error"):
             _rest("occ", OCC_REST_SEC if occ_why == "blocked" else 120)
+    if why == "empty" and occ_why in ("blocked", "error", "rest"):
+        store["empties"] = store.get("empties", 0) + 1
+        if store["empties"] >= 3:  # OCC로 확인할 수 없는데 야후가 연달아 빈손이면 사실상 막힌 것
+            _rest("yahoo_opt", YAHOO_REST_SEC)
+            store["empties"] = 0
     # 다시 물어볼 시각: 막힌 거면 10분 뒤, 둘 다 답했는데 쓸 만한 값이 없으면 다음 업데이트 때
     thin = why == "empty" and occ_why in ("ok", "thin")
     store["fail"][symbol] = (next_data_change()[0] or now + 86400) if thin else now + YAHOO_REST_SEC
@@ -1727,9 +1826,9 @@ def get_options(symbol: str, spot: float | None, hv20: float | None, mode: str =
                 if new:
                     store["opt"][symbol] = new
     e = store["opt"].get(symbol)
-    if e and e.get("chains") and spot and abs(e["spot"] - spot) > 1e-9:
-        # 옵션표는 그대로 두고 새 주가만 넣어 다시 계산 (요청 0번)
-        again = _make_entry(e["chains"], e["state"], spot, e["ts"])
+    if e and e.get("chains") and spot and (abs(e["spot"] - spot) > 1e-9 or not e.get("buy")):
+        # 옵션표는 그대로 두고 새 주가만 넣어 다시 계산 (요청 0번). 매수 검토가는 받을 때 정한 값을 유지한다.
+        again = _make_entry(e["chains"], e["state"], spot, e["ts"], e.get("buy"))
         if again:
             e = store["opt"][symbol] = again
     return e
@@ -1746,11 +1845,11 @@ def entry_state(e: dict | None) -> str:
     return "prev" if time.time() - e["ts"] < OPTION_KEEP_DAYS * 86400 else ""
 
 
-def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False) -> dict | None:
-    """전문가 차트용: 만기 하나만 계산. 야후가 쉬는 중이면 OCC 표를 쓴다 (추가 요청 없음)."""
+def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, listed: bool = False) -> dict | None:
+    """전문가 차트용: 만기 하나만 계산. 야후가 쉬는 중이면 OCC 표를 쓴다 (추가 요청 없음). 목록 종목은 만기마다 업데이트 시각 사이에 한 번만 묻는다."""
     e = _market_store()["opt"].get(symbol) or {}
     if e.get("state") != "occ" and not _resting("yahoo_opt"):
-        table, why = _yahoo_chain(symbol, expiry)
+        table, why = _yahoo_chain(symbol, expiry, listed=listed)
         if table is not None:
             return _analyze_chain(table[0], table[1], spot, expiry, wide, LIVE_TAG)
         if why == "blocked":
@@ -1899,7 +1998,7 @@ def build_watchlist_data(tickers: list[str], price_map: dict) -> dict:
         e = get_options(sym, p["spot"] if p else None, p.get("hv20") if p else None)
         state = entry_state(e)
         if p and state in ("live", "occ"):
-            stamp = {"scan_time": e["when"], "price_live": True, "prev_close": p.get("prev"), "day_high": p.get("day_high", p["spot"])}
+            stamp = {"scan_time": e["when"], "buy": e.get("buy"), "price_live": True, "prev_close": p.get("prev"), "day_high": p.get("day_high", p["spot"])}
             out[sym] = (p["spot"], p["chg_pct"], p.get("hv20"), {**e["short"], **stamp}, {**e["long"], **stamp})
         else:
             pair = make_fallback_pair(sym, p, last_good_of(sym, e, state))
@@ -1914,7 +2013,8 @@ def last_good_of(symbol: str, e: dict | None, state: str) -> tuple | None:
         return None
     if symbol in BASELINE_CHANNELS and kst_text(e["ts"], "%Y-%m-%d") < BASELINE_DATE:
         return None
-    return e["spot"], {**e["short"], "scan_time": e["when"]}, {**e["long"], "scan_time": e["when"]}
+    stamp = {"scan_time": e["when"], "buy": e.get("buy")}
+    return e["spot"], {**e["short"], **stamp}, {**e["long"], **stamp}
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -2506,7 +2606,7 @@ for k, v in [
 
 h1, h2 = st.columns([4, 1])
 h1.title("🗺️ 미국주식 쉬운 가격 지도")
-if h2.button("🔄 새로고침", use_container_width=True):
+if h2.button("🔄 주가·지표 새로고침", use_container_width=True):
     st.cache_data.clear()
     _fred_memory()["fail_code"] = ""
     st.session_state.force_price = True
@@ -2805,12 +2905,14 @@ if menu == "📰 브리핑":
 # ==================== MENU 2: 관심종목 한눈에 (커스텀 URL 북마크 지원) ====================
 elif menu == "🗺️ 관심종목":
     st.caption(
-        f"🕘 옵션 바닥·천장은 거래일마다 2번, 장 시작 전(한국 {mark_kst(0)})과 장 마감 후(한국 {mark_kst(1)})에 새로 받습니다. "
-        "그 시각이 지나고 앱을 처음 열 때 자동으로 받으며, 그사이에는 다시 묻지 않습니다. 주가는 앱을 열 때 최신으로 바꿉니다(10분 간격)."
+        f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 전({mark_kst(0)})과 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다. "
+        "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 목록에 없는 종목만 검색할 때 조회합니다."
     )
-    if st.button("🔄 지금 다시 받기 (장중 30분에 한 번)", use_container_width=True):
-        st.session_state.do_scan = True
-        st.rerun()
+    retry_syms = by_state["occ"] + not_live
+    if retry_syms and not options_due(watch_tickers, price_map):
+        if st.button(f"🔄 야후에서 다시 받아 보기 ({len(retry_syms)}종목)", use_container_width=True):
+            st.session_state.do_scan = True
+            st.rerun()
     if st.session_state.scan_note:
         st.info(st.session_state.scan_note)
         st.session_state.scan_note = ""
@@ -2876,16 +2978,20 @@ elif menu == "🗺️ 관심종목":
             f'<span class="stock-cell-val">{html.escape(cush_txt)}</span></div>'
             f'<div class="stock-cell"><span class="stock-cell-label">🧭 풋/콜 비율 · 이평 추세</span>'
             f'<span class="stock-cell-val">{pc_short} · {tr_tag}</span></div>'
+            f'{buy_cell_html(sr, lr, sp)}'
             f'</div>'
             f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">바닥·천장 기준: {html.escape(option_source_text(sr))}</div>'
             f'</div>'
         )
         st.markdown(card_html, unsafe_allow_html=True)
 
+        buy_s, buy_l = buy_view(sr, sp, "s"), buy_view(lr, sp, "l")
         table_rows.append({
             "종목": sym, "상태": st_b, "현재가($)": round(sp, 2), "등락": fmt_chg(cg, 1),
             "단기 바닥–천장": f"${sr['floor']:,.1f}–${sr['ceil']:,.1f}",
             "중장기 바닥–천장": f"${lr['floor']:,.1f}–${lr['ceil']:,.1f}",
+            "매수 검토가(단기)": f"{buy_s['price']} ({buy_s['gap']})" if buy_s else "-",
+            "매수 검토가(중장기)": f"{buy_l['price']} ({buy_l['gap']})" if buy_l else "-",
             "주의선 여유": cush_txt, "풋/콜 비율": pc_short,
             "바닥·천장 기준": option_source_text(sr),
         })
@@ -2927,6 +3033,7 @@ elif menu == "🗺️ 관심종목":
             - **🟠 천장 근처:** 단기 천장 바로 아래 저항 경계 구간 (종목별 변동성·채널 폭 반영)
             - **🟢 안정 구간:** 단기 바닥과 천장 사이, 주의선 위에서 정상 주행 중
             - **⚪ 시세 확인 못함:** 야후에서 현재가를 받지 못해 판정하지 않은 상태
+            - **🛒 매수 검토가:** 옵션 값으로 계산한 참고 가격이며 추천이 아닙니다 (읽는 법과 과거 시험 결과는 종목검색 탭에 있습니다)
             """
         )
 
@@ -2961,8 +3068,12 @@ elif menu == "🔍 종목검색":
             if typed.strip():
                 st.session_state.active_ticker = norm_symbol(typed) or typed.strip().upper()
             st.session_state.force_search_ticker = True
+            if st.session_state.active_ticker in price_map:  # 이미 받아 둔 종목이면 주가부터 새로 받고 다시 그린다
+                st.session_state.force_price = True
+                st.rerun()
 
     ticker = st.session_state.active_ticker
+    listed = ticker == "QQQ" or ticker in watch_tickers
     force_this = bool(st.session_state.force_search_ticker)
     st.session_state.force_search_ticker = False
 
@@ -2970,7 +3081,14 @@ elif menu == "🔍 종목검색":
         if ticker not in price_map:
             load_prices([ticker], force=force_this)
         px = price_map.get(ticker) or price_row(ticker)
-        opt = get_options(ticker, px["spot"], px.get("hv20"), "retry" if force_this else "need") if px else get_options(ticker, None, None)
+        if not px:
+            opt = get_options(ticker, None, None)
+        elif listed:  # 목록 종목: 장 시작 전·마감 후에 받아 둔 값만 보여 준다. 야후 값이 없을 때 재조회를 눌러야만 다시 묻는다
+            opt = get_options(ticker, px["spot"], px.get("hv20"))
+            if force_this and entry_state(opt) != "live":
+                opt = get_options(ticker, px["spot"], px.get("hv20"), "retry")
+        else:  # 목록에 없는 종목: 검색할 때 바로 조회
+            opt = get_options(ticker, px["spot"], px.get("hv20"), "retry" if force_this else "need")
 
     short_r, long_r = None, None
     spot, prev_close, day_high, chg_pct, hv20 = None, None, None, 0.0, None
@@ -2980,7 +3098,7 @@ elif menu == "🔍 종목검색":
     if px:
         spot, prev_close, day_high, chg_pct, hv20 = px["spot"], px["prev"], px["day_high"], px["chg_pct"], px["hv20"]
         if opt_state in ("live", "occ"):
-            extra = {"scan_time": opt["when"], "price_live": True, "prev_close": prev_close, "day_high": day_high}
+            extra = {"scan_time": opt["when"], "buy": opt.get("buy"), "price_live": True, "prev_close": prev_close, "day_high": day_high}
             short_r, long_r = {**opt["short"], **extra}, {**opt["long"], **extra}
             if opt_state == "occ":
                 st.info(
@@ -3028,7 +3146,7 @@ elif menu == "🔍 종목검색":
         src_badge = (
             f'<span class="meta-badge-warn">{"🔁" if long_r.get("opt_state") == "occ" else "⚠️"} {html.escape(long_r["source"])}</span>'
             if long_r.get("opt_state", "live") != "live"
-            else f'<span class="meta-badge-ok">✅ {html.escape(long_r["source"])}</span>'
+            else f'<span class="meta-badge-ok">✅ {html.escape(option_source_text(long_r))}{" · 목록 종목" if listed else " · 검색해서 조회"}</span>'
         )
         liq_badge = (
             f' <span class="meta-badge-warn">⚠️ 유동성 얇음 (OI {short_r.get("tot_oi", 0):,})</span>'
@@ -3065,6 +3183,23 @@ elif menu == "🔍 종목검색":
             f'</div>',
             unsafe_allow_html=True,
         )
+
+        buy_html = buy_box_html(ticker, short_r, long_r, spot, (px or {}).get("sma200"))
+        if buy_html:
+            st.markdown(buy_html, unsafe_allow_html=True)
+            with st.expander("📖 매수 검토가 읽는 법 · 과거 시험 결과", expanded=False):
+                st.markdown(
+                    """
+                    - **어떻게 정하나:** 옵션이 예상하는 하락폭 근처(0.5~1.5배)에서 풋 미결제가 가장 많은 가격입니다. 업데이트 때 한 번 정하고 다음 업데이트까지 고정합니다.
+                    - **과거 닿은 비율:** SPY와 개별주 5종목(GOOGL·AMZN·META·NVDA·PLTR)의 2010~2026년 일봉에서, 같은 거리에 지정가를 걸었을 때 만기 전에 닿은 비율입니다.
+                    - **닿아서 샀으면 유리했나:** 예상 하락폭만큼 낮은 가격에 산 뒤 3개월 수익은 아무 날에 산 것보다 SPY에서 1.5~2.7%p 높았고, 개별주에서는 차이가 우연 수준이었습니다.
+                    - **기다리기만 했다면:** 개별주를 6개월 동안 이 가격에만 걸어 둔 쪽은 평균 +15%(단기)와 +8%(중장기), 바로 산 쪽은 +19%였습니다. 닿지 않고 오르는 일이 많아서입니다.
+                    - **버티지 못한 예:** 2026년 10월에 NVDA에 중장기 가격을 걸었다면 급락 때 모두 닿았고, 그 가격에 샀다면 만기까지 평균 31% 손실이었습니다.
+                    - **주의:** 지금 잘된 종목들로 시험해 결과가 실제보다 좋게 나왔을 수 있습니다. 개별주는 과거 옵션 변동성을 구할 수 없어 실제 주가 변동성으로 대신했습니다. 앞으로의 수익을 보장하지 않습니다.
+                    """
+                )
+        elif long_r.get("opt_state") in ("saved", "hv_fallback"):
+            st.caption("🛒 옵션이 없는 종목이라 매수 검토가를 계산할 수 없습니다." if opt_state == "none" else "🛒 매수 검토가는 옵션 값을 받은 뒤에 표시됩니다.")
 
         if plan:
             t1_txt = f"1차 ${plan['t1']} ({plan.get('q1', 0)}주)" if plan.get("t1") else "1차 없음"
@@ -3107,7 +3242,7 @@ elif menu == "🔍 종목검색":
         if show_pro and expirations:
             st.divider()
             pro_exp = st.selectbox("만기 선택", expirations, index=0)
-            pro_r = analyze_horizon(ticker, spot, pro_exp, wide=False)
+            pro_r = analyze_horizon(ticker, spot, pro_exp, wide=False, listed=listed)
             if pro_r and not pro_r["near_df"].empty:
                 vdf = pro_r["near_df"]
                 vdf = vdf[(vdf["strike"] >= spot * 0.80) & (vdf["strike"] <= spot * 1.20)]
@@ -3127,7 +3262,7 @@ elif menu == "🔍 종목검색":
             term_exps = select_expirations_by_targets(expirations, [3, 12, 25, 45, 75], max_dte=110)
             t_rows = []
             for te in term_exps:
-                tr = analyze_horizon(ticker, spot, te, wide=False)
+                tr = analyze_horizon(ticker, spot, te, wide=False, listed=listed)
                 if tr:
                     t_rows.append({
                         "만기일": te, "남은일": tr["dte"],
@@ -3145,6 +3280,7 @@ elif menu == "🔍 종목검색":
                 - **📊 예상 변동폭:** 옵션 가격에서 역산한 정상 변동 범위(1σ, 약 68% 확률)입니다. 바닥–천장과는 별도 개념입니다.
                 - **⚠️ 하락 주의선:** 이 가격 아래로 깨지면 변동성이 평소보다 거칠어질 수 있는 경보선입니다.
                 - **🟣 세력 중심가:** 만기일이 가까워질수록 주가가 끌려가기 쉬운 평균 가격대입니다.
+                - **🛒 매수 검토가:** 지정가를 걸어 둘지 검토할 때 쓰는 참고 가격이며, 추천이 아닙니다.
                 - **※ 유의사항:** Yahoo Finance 지연 데이터(막히면 OCC 공식 미결제약정) 기반 참고값이며, 미결제 풋/콜 비율은 매수·매도 주체를 구분하지 않습니다.
                 """
             )
@@ -3232,18 +3368,19 @@ elif menu == "📅 주요일정":
 if menu != "📅 주요일정":
     if st.session_state.do_scan:
         st.session_state.do_scan = False
-        asked = _market_store()["count"]
-        before = asked["yahoo"] + asked["occ"]
-        targets = [s for s in dict.fromkeys(["QQQ"] + watch_tickers) if isinstance(price_map.get(s), dict)]
+        opts = _market_store()["opt"]
+        targets = [s for s in dict.fromkeys(["QQQ"] + watch_tickers) if isinstance(price_map.get(s), dict) and entry_state(opts.get(s)) != "live"]
         update_options(targets, price_map, "retry", update_slot, "관심종목 옵션을 다시 받는 중입니다")
-        if asked["yahoo"] + asked["occ"] > before:
-            st.session_state.scan_note = "✅ 옵션을 새로 받았습니다."
-        elif us_market_open():
-            st.session_state.scan_note = "ℹ️ 받은 지 30분이 안 됐거나 막혀서 쉬는 중이라 다시 묻지 않았습니다."
+        left = sum(entry_state(opts.get(s)) != "live" for s in targets)
+        if not left:
+            st.session_state.scan_note = "✅ 야후에서 모두 새로 받았습니다."
+        elif _resting("yahoo_opt"):
+            st.session_state.scan_note = f"ℹ️ 야후가 옵션을 막고 있어 {left}종목은 그대로입니다. {kst_text(_resting('yahoo_opt'), '%H:%M')} 이후에 다시 눌러 주세요."
         else:
-            st.session_state.scan_note = "ℹ️ 미국장이 닫혀 있어 다시 받아도 같은 값이라 묻지 않았습니다."
+            st.session_state.scan_note = f"ℹ️ {left}종목은 야후에 쓸 만한 옵션 값이 없어 그대로입니다."
         st.rerun()
     due = options_due(watch_tickers, price_map)
     if due:
+        due.sort(key=lambda s: not (menu == "🔍 종목검색" and s == st.session_state.active_ticker))  # 지금 보고 있는 종목부터
         update_options(due, price_map, "need", update_slot, "업데이트 시각이 지나 관심종목 옵션을 자동으로 새로 받는 중입니다")
         st.rerun()
