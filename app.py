@@ -21,7 +21,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v6.9"
+APP_VERSION = "v7.0"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -1201,6 +1201,34 @@ def trend_position(p: dict | None) -> tuple[str, str]:
     return f"🆕 상장 초기 (이평 미형성 · {bars}일)", "short_only"
 
 
+# 매수 주의는 200일선 하나로만 정한다. 2010~2026년 개별주 5종목 시험에서 200일선 아래일 때 3개월 안에 15% 이상
+# 빠진 경우가 35%(위일 때 21%)였고, 역배열이나 이평 간격(확산·수렴)을 더해도 34~37%로 거의 같았다.
+def ma200_gap(p: dict | None) -> float | None:
+    """주가가 200일선보다 몇 % 위(+)·아래(−)인지. 상장한 지 얼마 안 돼 200일선이 없으면 None."""
+    s200 = (p or {}).get("sma200")
+    return (p["spot"] / s200 - 1.0) * 100.0 if s200 else None
+
+
+def ma200_text(p: dict | None) -> str:
+    gap = ma200_gap(p)
+    if gap is None:
+        return f"200일선 없음 (상장 {p['bars']}일)" if p and p.get("bars", 0) < 200 else "확인 못함"
+    size = f"{abs(gap):.1f}" if abs(gap) < 9.95 else f"{abs(gap):.0f}"
+    return f"{size}% {'아래' if gap < 0 else '위'}"
+
+
+def caution_line_html(p: dict | None) -> str:
+    """카드 머리 아래 한 줄: 200일선 아래면 매수 주의, 200일선이 없으면 판단 보류, 위면 아무것도 표시하지 않는다."""
+    gap = ma200_gap(p)
+    if gap is None:
+        if not p or p.get("bars", 0) >= 200:
+            return ""
+        return f'<div style="font-size:12px; color:#94a3b8; margin:-2px 0 7px 0;">🆕 상장 {p["bars"]}일이라 200일선이 아직 없어 추세 판단 보류</div>'
+    if gap >= 0:
+        return ""
+    return f'<div style="font-size:12.5px; color:#fbbf24; font-weight:700; margin:-2px 0 7px 0;">⚠️ 매수 주의 · 200일선보다 {ma200_text(p)}</div>'
+
+
 def trend_short_tag(code: str) -> str:
     return {
         "above_all": "🟢 50·200일↑",
@@ -1619,7 +1647,10 @@ def review_box_html(symbol: str, short_r: dict, long_r: dict, spot: float, sma20
     if spot > short_r["ceil"]:
         notes.append(f"🚀 지금 단기 천장(${short_r['ceil']:,.1f}) 위입니다. 오름세가 이어질 수 있어 매도 검토가의 근거가 약합니다.")
     if sma200 and spot < sma200:
-        notes.append("⚠️ 200일선 아래입니다. 과거 시험에서는 이런 때 매수 검토가에 닿은 뒤 3개월 안에 더 깊이 빠졌습니다 (중앙값 −11%, 200일선 위에서는 −7%).")
+        notes.append(
+            "⚠️ 200일선 아래입니다. 과거 SPY는 이런 때 3개월 안 최대 하락이 보통 5%였습니다 (위에서는 3%)." if symbol in INDEX_ETFS
+            else "⚠️ 200일선 아래입니다. 과거 개별주는 이런 때 3개월 안에 15% 이상 빠진 경우가 35%였습니다 (위에서는 21%)."
+        )
     if short_r.get("iv_est"):
         notes.append("🔁 변동성을 추정해 계산한 값이라 평소보다 정확도가 낮습니다.")
     if short_r.get("low_liquidity"):
@@ -2994,6 +3025,7 @@ elif menu == "🗺️ 관심종목":
             f'<span style="font-size:13px; color:{cg_col}; font-weight:600;">({html.escape(cg_txt)})</span>{liq_tag}</div>'
             f'<div style="font-size:12.5px; font-weight:700;">{st_b}</div>'
             f'</div>'
+            f'{caution_line_html(price_map.get(sym)) if price_ok else ""}'
             f'<div class="stock-grid">'
             f'<div class="stock-cell"><span class="stock-cell-label">⚡ 단기 바닥–천장 (1–2주)</span>'
             f'<span class="stock-cell-val">${sr["floor"]:,.1f} – ${sr["ceil"]:,.1f}</span></div>'
@@ -3017,6 +3049,7 @@ elif menu == "🗺️ 관심종목":
                 review_cols[f"{word} 검토가({term})"] = f"{v['price']} ({v['gap']})" if v else "-"
         table_rows.append({
             "종목": sym, "상태": st_b, "현재가($)": round(sp, 2), "등락": fmt_chg(cg, 1),
+            "200일선": ma200_text(price_map.get(sym)) if price_ok else "확인 못함",
             "단기 바닥–천장": f"${sr['floor']:,.1f}–${sr['ceil']:,.1f}",
             "중장기 바닥–천장": f"${lr['floor']:,.1f}–${lr['ceil']:,.1f}",
             **review_cols,
@@ -3061,6 +3094,7 @@ elif menu == "🗺️ 관심종목":
             - **🟠 천장 근처:** 단기 천장 바로 아래 저항 경계 구간 (종목별 변동성·채널 폭 반영)
             - **🟢 안정 구간:** 단기 바닥과 천장 사이, 주의선 위에서 정상 주행 중
             - **⚪ 시세 확인 못함:** 야후에서 현재가를 받지 못해 판정하지 않은 상태
+            - **⚠️ 매수 주의:** 주가가 최근 200거래일 평균(200일선)보다 아래에 있다는 표시입니다. 매수 금지가 아니라, 더 깊이 빠질 수 있으니 나눠서 보라는 뜻입니다
             - **🛒 매수 · 💰 매도 검토가:** 옵션 값으로 계산한 참고 가격이며 추천이 아닙니다 (읽는 법과 과거 시험 결과는 종목검색 탭에 있습니다)
             """
         )
@@ -3197,6 +3231,7 @@ elif menu == "🔍 종목검색":
             f'<span style="font-size:14px; color:{cg_col}; font-weight:600;">({html.escape(cg_txt)})</span></div>'
             f'<div style="font-size:13.5px; font-weight:700;">{st_badge}</div>'
             f'</div>'
+            f'{caution_line_html(px) if price_ok else ""}'
             f'<div style="font-size:12px; color:#cbd5e1; margin-bottom:6px;">'
             f'{vol_temp_label(long_r["atm_iv"], hv20, bool(long_r.get("iv_est")))}{pc_line} &nbsp;|&nbsp; {html.escape(cush_txt)}'
             f'</div>{src_badge}{liq_badge}{hit_badge}</div>',
@@ -3226,6 +3261,8 @@ elif menu == "🔍 종목검색":
                     - **닿아서 샀으면 유리했나:** 예상 하락폭만큼 낮은 가격에 산 뒤 3개월 수익은 아무 날에 산 것보다 SPY에서 1.5–2.7%p 높았고, 개별주에서는 차이가 우연 수준이었습니다.
                     - **기다리기만 했다면:** 개별주를 6개월 동안 이 가격에만 걸어 둔 쪽은 평균 +15%(단기)와 +8%(중장기), 바로 산 쪽은 +19%였습니다.
                     - **버티지 못한 예:** 2026년 10월에 NVDA에 중장기 매수가를 걸었다면 급락 때 모두 닿았고, 그 가격에 샀다면 만기까지 평균 31% 손실이었습니다.
+
+                    - **⚠️ 매수 주의 표시:** 주가가 200일선 아래면 켜집니다. 개별주 5종목은 이런 때 3개월 안에 15% 이상 빠진 경우가 35%였습니다(위에서는 21%). META·NVDA·PLTR은 차이가 컸고 GOOGL·AMZN은 거의 없었습니다. 역배열과 이평 간격(확산·수렴)은 더해도 이 확률이 거의 그대로라 넣지 않았습니다.
 
                     **💰 매도**
                     - **팔고 나면 유리했나:** 예상 상승폭만큼 오른 가격에 판 뒤에도 3개월 동안 개별주는 평균 8–9%, SPY는 1–3% 더 올랐습니다. 꼭대기를 맞히는 가격이 아닙니다.
