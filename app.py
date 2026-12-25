@@ -11,11 +11,12 @@ import urllib.request
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="미국주식 쉬운 가격 지도 v6.4",
+    page_title="미국주식 쉬운 가격 지도 v6.5",
     page_icon="🗺️",
     layout="centered",
 )
@@ -47,9 +48,11 @@ MACRO_SPECS = [
     {"key": "BRENT", "label": "국제유가(브렌트)", "tickers": ["BZ=F", "CL=F"], "warn": 85.0, "danger": 90.0, "fmt": "${:.1f}", "scale_10y": False, "rule": "$85 경계 / $90 위험"},
 ]
 
+# FRED 3단 신용 방화벽 (전체 HY -> 중위권 Single-B -> 최하위 CCC)
 FRED_CREDIT_SPECS = [
-    {"key": "HY_OAS", "series": "BAMLH0A0HYM2", "label": "하이일드 스프레드(HY)", "warn": 350.0, "danger": 450.0, "rule": "350bp 경계 / 450bp 위험"},
-    {"key": "CCC_OAS", "series": "BAMLH0A3HYC", "label": "저신용 스프레드(CCC)", "warn": 1200.0, "danger": 1500.0, "rule": "1,200bp 경계 / 1,500bp 위험"},
+    {"key": "HY_OAS", "series": "BAMLH0A0HYM2", "label": "하이일드 전체 (HY)", "warn": 350.0, "danger": 450.0, "lt_avg": 514.0, "rule": "350bp 경계 / 450bp 위험", "role": "미국 기업 신용 전반(시스템 전이 판별)"},
+    {"key": "B_OAS", "series": "BAMLH0A2HYB", "label": "중위권 정크 (Single-B)", "warn": 430.0, "danger": 550.0, "lt_avg": 530.0, "rule": "430bp 경계 / 550bp 위험", "role": "최하위 위기가 중위권으로 번지는 방화벽"},
+    {"key": "CCC_OAS", "series": "BAMLH0A3HYC", "label": "최하위 한계기업 (CCC)", "warn": 1200.0, "danger": 1500.0, "lt_avg": 1099.0, "rule": "1,200bp 경계 / 1,500bp 위험", "role": "고차입·한계 차입자(네오클라우드·부실 중소) 스트레스"},
 ]
 
 INDEX_SPECS = [
@@ -129,7 +132,6 @@ def parse_ticker_list(raw_str: str) -> list[str]:
 
 
 def get_active_watchlist() -> list[str]:
-    """URL 파라미터(?tickers=TSLA,AAPL,...)가 있으면 사용자 지정 종목으로 초기화"""
     if "watchlist" not in st.session_state:
         qp_val = ""
         try:
@@ -197,7 +199,6 @@ def private_plan_for(ticker: str) -> dict | None:
 # ==================== 구글 시트 CSV 일정 연동 ====================
 @st.cache_data(ttl=900, show_spinner=False)
 def load_calendar_events() -> tuple[list[dict], list[dict], str]:
-    """Secrets에 calendar_csv_url(또는 CALENDAR_CSV_URL)이 있으면 구글 시트 CSV 자동 로드"""
     csv_url = ""
     try:
         csv_url = str(st.secrets.get("calendar_csv_url") or st.secrets.get("CALENDAR_CSV_URL") or "").strip()
@@ -237,31 +238,38 @@ def load_calendar_events() -> tuple[list[dict], list[dict], str]:
     return EVENT_CALENDAR, UNDATED_EVENTS, f"내장 일정표 (마지막 갱신: {CALENDAR_UPDATED})"
 
 
-# ==================== FRED 공식 신용 스프레드 (무료 · API 키 불필요) ====================
+# ==================== FRED 3단 신용 스프레드 수집 + 정밀 진단 엔진 ====================
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_fred_credit_spreads() -> list[dict]:
-    """FRED 공개 CSV에서 HY OAS · CCC OAS 자동 수집 (1시간 캐시, 타임아웃 5초)"""
+def fetch_fred_credit_spreads() -> tuple[list[dict], pd.DataFrame]:
+    """
+    FRED 공개 CSV에서 HY(전체) · Single-B(중위권 방화벽) · CCC(최하위 한계기업) 수집.
+    최신 수치, 전일 대비, 1개월(약 20거래일) 대비, 장기 평균 대비, 최근 90거래일 시계열 반환.
+    """
     out = []
+    hist_frames = []
     for spec in FRED_CREDIT_SPECS:
         url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={spec['series']}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 text = resp.read().decode("utf-8")
             lines = [ln.strip() for ln in text.splitlines()[1:] if ln.strip()]
             valid = []
-            for ln in lines[-30:]:
+            for ln in lines[-120:]:
                 parts = ln.split(",")
                 if len(parts) >= 2 and parts[1] not in ("", "."):
-                    valid.append((parts[0], float(parts[1])))
+                    raw_v = float(parts[1])
+                    bp_v = raw_v * 100.0 if raw_v < 50.0 else raw_v
+                    valid.append((parts[0], bp_v))
             if not valid:
                 raise ValueError("empty")
-            last_date, raw_val = valid[-1]
-            prev_raw = valid[-2][1] if len(valid) >= 2 else raw_val
-            # FRED OAS는 % 단위(예: 3.85 = 385bp)이므로 100배 환산
-            bp_val = raw_val * 100.0 if raw_val < 50.0 else raw_val
-            bp_prev = prev_raw * 100.0 if prev_raw < 50.0 else prev_raw
-            bp_diff = bp_val - bp_prev
+
+            last_date, bp_val = valid[-1]
+            bp_prev = valid[-2][1] if len(valid) >= 2 else bp_val
+            bp_1m = valid[-21][1] if len(valid) >= 21 else valid[0][1]
+            bp_diff_1d = bp_val - bp_prev
+            bp_diff_1m = bp_val - bp_1m
+            vs_avg = bp_val - spec["lt_avg"]
 
             if bp_val >= spec["danger"]:
                 status, level = "🔴 위험", 2
@@ -272,29 +280,217 @@ def fetch_fred_credit_spreads() -> list[dict]:
 
             out.append({
                 "key": spec["key"],
+                "series": spec["series"],
                 "label": spec["label"],
+                "role": spec["role"],
                 "ok": True,
                 "val": bp_val,
                 "val_str": f"{bp_val:,.0f}bp",
-                "chg_str": f"{bp_diff:+.0f}bp",
-                "chg_pct": bp_diff,
+                "chg_str": f"{bp_diff_1d:+.0f}bp",
+                "chg_1m": bp_diff_1m,
+                "chg_1m_str": f"{bp_diff_1m:+.0f}bp",
+                "lt_avg": spec["lt_avg"],
+                "vs_avg": vs_avg,
                 "status": status,
                 "level": level,
                 "rule": spec["rule"],
                 "last_date": last_date,
                 "is_fred": True,
             })
+            df_s = pd.DataFrame(valid[-90:], columns=["date", spec["key"]])
+            hist_frames.append(df_s)
         except Exception:
             out.append({
                 "key": spec["key"],
+                "series": spec["series"],
                 "label": spec["label"],
+                "role": spec["role"],
                 "ok": False,
                 "status": "⚪ 확인 못함",
                 "level": 0,
+                "lt_avg": spec["lt_avg"],
                 "rule": spec["rule"],
                 "is_fred": True,
             })
-    return out
+
+    merged = pd.DataFrame()
+    for df_s in hist_frames:
+        merged = df_s if merged.empty else pd.merge(merged, df_s, on="date", how="outer")
+    if not merged.empty:
+        merged = merged.sort_values("date").reset_index(drop=True)
+    return out, merged
+
+
+def analyze_credit_spreads(credits: list[dict], spx_chg: float | None = None, us10y_val: float | None = None, us10y_chg: float | None = None) -> dict:
+    """
+    단순 수치 나열을 넘어 3단 방화벽(HY -> Single-B -> CCC) 기반 신용 국면 정밀 진단 생성.
+    """
+    cmap = {c["key"]: c for c in credits if c.get("ok")}
+    hy = cmap.get("HY_OAS")
+    sb = cmap.get("B_OAS")
+    ccc = cmap.get("CCC_OAS")
+
+    if not hy and not ccc:
+        return {
+            "ok": False,
+            "regime": "⚪ 신용 데이터 확인 못함",
+            "level": 0,
+            "headline": "FRED 공식 신용 스프레드 데이터를 불러오지 못해 신용 국면 진단을 보류했습니다.",
+            "firewall_txt": "잠시 후 상단 [새로고침]을 눌러 다시 확인하세요.",
+            "trend_txt": "",
+            "divergence_txt": "",
+            "action_txt": "신용 데이터 확인 전까지 레버리지·고위험 채무 기업 추격 매수 자제.",
+            "gap_bp": None,
+        }
+
+    hy_v = hy["val"] if hy else None
+    sb_v = sb["val"] if sb else None
+    ccc_v = ccc["val"] if ccc else None
+    gap_bp = (ccc_v - hy_v) if (ccc_v is not None and hy_v is not None) else None
+    hy_1m = hy["chg_1m"] if hy else 0.0
+    ccc_1m = ccc["chg_1m"] if ccc else 0.0
+
+    system_contagion = (
+        (hy_v is not None and hy_v >= 450.0)
+        or (sb_v is not None and sb_v >= 550.0)
+        or (hy_v is not None and hy_v >= 400.0 and hy_1m >= 50.0)
+    )
+    ccc_extreme = (ccc_v is not None and ccc_v >= 1500.0)
+    k_shape_stress = (
+        (hy_v is not None and hy_v >= 350.0)
+        or (ccc_v is not None and ccc_v >= 1200.0)
+        or (sb_v is not None and sb_v >= 430.0)
+    )
+
+    if system_contagion:
+        regime = "🔴 전이 경보 (중위권·시스템 확산)"
+        level = 2
+        headline = (
+            f"미국 하이일드 전체(HY {hy_v:,.0f}bp) 또는 중위권(Single-B {sb_v:,.0f}bp)까지 위험선에 올라서며, "
+            f"한계기업의 자금난이 미국 기업 신용 전반으로 번지는 단계입니다."
+            if (hy_v is not None and sb_v is not None)
+            else "신용 스프레드가 위험 구간에 진입해 기업 전반의 자금 조달 부담이 커진 상태입니다."
+        )
+        firewall_txt = "🛡️ **방화벽 뚫림 주의:** 최하위(CCC)에 머물던 부실 우려가 중위권 기업 채권으로 전이되고 있습니다."
+        action_txt = "**방어 모드 고정:** 위험자산 하한 유지, 레버리지·고부채 기업 배제, 현금·초단기 국채 버퍼 최우선 확보."
+    elif ccc_extreme:
+        regime = "🔴 최하위 한계기업 경색 (CCC 위험)"
+        level = 2
+        hy_s = f"HY {hy_v:,.0f}bp" if hy_v is not None else "HY 확인 중"
+        sb_s = f", Single-B {sb_v:,.0f}bp" if sb_v is not None else ""
+        headline = (
+            f"최하위 신용(CCC {ccc_v:,.0f}bp)이 위험선(1,500bp)을 넘어섰습니다. "
+            f"우량·중위권 방화벽({hy_s}{sb_s})이 버티는지 매일 점검해야 합니다."
+        )
+        firewall_txt = (
+            f"🛡️ **방화벽 압박 극대화:** 최하위 부실·고차입 영역(네오클라우드·중소형 한계기업)이 크게 흔들리며 "
+            f"CCC–HY 격차가 **{gap_bp:,.0f}bp**까지 벌어졌습니다."
+            if gap_bp is not None else "🛡️ 최하위 등급 스트레스가 극심합니다."
+        )
+        action_txt = "**경계 강화:** 빚이 많거나 자체 현금흐름(FCF)이 적자인 성장주 비중 축소, 현금 버퍼 40–50% 유지."
+    elif k_shape_stress:
+        regime = "🟠 K자형 양극화 · 국지 경색 (경계)"
+        level = 1
+        hy_part = (
+            f"전체 하이일드(HY {hy_v:,.0f}bp)는 장기 평균(514bp) 아래지만, "
+            if (hy_v is not None and hy_v < 514.0)
+            else (f"전체 하이일드(HY {hy_v:,.0f}bp)가 경계 구간이며, " if hy_v is not None else "")
+        )
+        ccc_part = (
+            f"최하위(CCC {ccc_v:,.0f}bp)는 장기 평균(1,099bp)을 크게 웃도는 상태입니다."
+            if (ccc_v is not None and ccc_v > 1099.0)
+            else "최하위 신용 부담이 남아 있습니다."
+        )
+        headline = (
+            f"{hy_part}{ccc_part} 즉, **미국 우량·중위권 전반이 무너지는 시스템 위기는 아직 아니며**, "
+            f"고금리가 차입 의존 네오클라우드·한계 차입자·중소기업에 선택적으로 타격을 주는 **K자형 긴축** 구간입니다."
+        )
+        if gap_bp is not None and sb_v is not None:
+            firewall_txt = (
+                f"🛡️ **중위권 방화벽 작동 중:** CCC–HY 격차가 **{gap_bp:,.0f}bp**로 크게 벌어졌지만, "
+                f"중간 다리인 Single-B(**{sb_v:,.0f}bp**)가 550bp 아래에서 전이를 막고 있습니다."
+            )
+        elif gap_bp is not None:
+            firewall_txt = f"🛡️ **국지 스트레스:** CCC–HY 격차가 **{gap_bp:,.0f}bp**로 최하위 기업에 압박이 집중돼 있습니다."
+        else:
+            firewall_txt = "🛡️ 전체 시장은 버티고 있으나 취약 차입자 중심으로 스트레스가 쌓여 있습니다."
+        action_txt = "**선별 대응:** 현금 버퍼를 유지하면서 자체 현금흐름이 탄탄한 1군 자산 중심으로 대응하고, 차입 의존 2군 종목 추격 금지."
+    else:
+        regime = "🟢 신용 시장 안정 (전이 차단)"
+        level = 0
+        hy_s = f"HY {hy_v:,.0f}bp" if hy_v is not None else ""
+        ccc_s = f"CCC {ccc_v:,.0f}bp" if ccc_v is not None else ""
+        headline = (
+            f"전체 하이일드({hy_s})와 최하위({ccc_s}) 모두 안정 기준선(350bp / 1,200bp) 아래에 머물러 있어, "
+            f"채권시장이 기업 부도·신용 경색 위험을 낮게 보고 있습니다."
+        )
+        firewall_txt = "🛡️ **전 구간 양호:** 우량·중위권·최하위 기업 모두 자금 조달 환경이 안정적입니다."
+        action_txt = "**분할 재투입 우호:** 실적 추정치(EPS)와 주가 지지선이 확인되면 대기 현금을 단계적으로 투입하기 좋은 신용 환경입니다."
+
+    trend_parts = []
+    if hy:
+        dir_hy = "확대(악화)" if hy_1m >= 15 else ("축소(진정)" if hy_1m <= -15 else "횡보")
+        trend_parts.append(f"HY 1개월 **{hy['chg_1m_str']}** ({dir_hy})")
+    if sb:
+        trend_parts.append(f"Single-B **{sb['chg_1m_str']}**")
+    if ccc:
+        dir_ccc = "확대(악화)" if ccc_1m >= 40 else ("축소(진정)" if ccc_1m <= -40 else "고착/횡보")
+        trend_parts.append(f"CCC **{ccc['chg_1m_str']}** ({dir_ccc})")
+    trend_txt = " · ".join(trend_parts)
+
+    div_notes = []
+    if spx_chg is not None and spx_chg > 0.3 and level >= 1 and (hy_1m > 10 or ccc_1m > 30):
+        div_notes.append("주가는 반등했지만 채권시장 신용 스프레드는 최근 1개월간 오히려 벌어져 있어, 채권시장은 아직 경계심을 풀지 않았습니다.")
+    if us10y_val is not None and us10y_chg is not None and us10y_chg < -0.5 and level >= 1 and hy and hy["val"] >= 350:
+        div_notes.append("안전 자산인 미국 10년 국채금리가 내려와도 기업 신용 스프레드가 높게 유지된다면, 투자자들이 위험 자산 대신 국채로 피신하는 신호로 읽어야 합니다.")
+    if level >= 1 and us10y_val is not None and us10y_val >= 4.90:
+        div_notes.append(f"기준선 역할을 하는 미 10년 국채금리({us10y_val:.2f}%) 자체가 높은 상태에서 스프레드까지 얹혀, 한계기업의 실제 차환 금리 부담이 극대화돼 있습니다.")
+    divergence_txt = " ".join(div_notes)
+
+    return {
+        "ok": True,
+        "regime": regime,
+        "level": level,
+        "headline": headline,
+        "firewall_txt": firewall_txt,
+        "trend_txt": trend_txt,
+        "divergence_txt": divergence_txt,
+        "action_txt": action_txt,
+        "gap_bp": gap_bp,
+        "last_date": hy["last_date"] if hy else (ccc["last_date"] if ccc else ""),
+    }
+
+
+def build_credit_trend_chart(hist_df: pd.DataFrame):
+    """최근 90거래일 HY·Single-B(좌축) vs CCC(우축) 이중축 추세 차트"""
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    if "HY_OAS" in hist_df.columns:
+        fig.add_trace(
+            go.Scatter(x=hist_df["date"], y=hist_df["HY_OAS"], name="HY 전체 (좌축)", line=dict(color="#38bdf8", width=2.5)),
+            secondary_y=False,
+        )
+    if "B_OAS" in hist_df.columns:
+        fig.add_trace(
+            go.Scatter(x=hist_df["date"], y=hist_df["B_OAS"], name="Single-B 방화벽 (좌축)", line=dict(color="#f59e0b", width=2, dash="dot")),
+            secondary_y=False,
+        )
+    if "CCC_OAS" in hist_df.columns:
+        fig.add_trace(
+            go.Scatter(x=hist_df["date"], y=hist_df["CCC_OAS"], name="CCC 최하위 (우축)", line=dict(color="#ef4444", width=2.5)),
+            secondary_y=True,
+        )
+
+    fig.add_hline(y=450, line_dash="dash", line_color="rgba(56,189,248,0.5)", annotation_text="HY 위험 450bp", secondary_y=False)
+    fig.update_layout(
+        title="최근 90거래일 신용 스프레드 추이 (좌: HY·Single-B / 우: CCC)",
+        height=280,
+        margin=dict(l=10, r=10, t=42, b=15),
+        legend=dict(orientation="h", y=1.12),
+        template="plotly_dark",
+    )
+    fig.update_yaxes(title_text="HY / Single-B (bp)", secondary_y=False)
+    fig.update_yaxes(title_text="CCC (bp)", secondary_y=True)
+    return fig
 
 
 # ==================== 공용 스타일 ====================
@@ -338,6 +534,11 @@ def inject_custom_css():
             border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
             color: #f8fafc; font-size: 14.5px; line-height: 1.65;
             word-break: keep-all; overflow-wrap: break-word; white-space: normal;
+        }
+        .credit-box {
+            background: #0f172a; border: 1px solid #334155; border-radius: 12px;
+            padding: 13px 15px; margin: 10px 0 12px 0; color: #f8fafc;
+            font-size: 13.5px; line-height: 1.6; word-break: keep-all;
         }
         .stock-card {
             background: #0f172a; border: 1px solid #334155; border-radius: 12px;
@@ -460,7 +661,6 @@ def compute_hv20(closes: pd.Series) -> float | None:
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_all_market_prices(watch_tuple: tuple[str, ...]) -> dict:
-    """관심 종목 + QQQ + 거시 4종 + 미국 5대 지수 + 환율/국내 3종 + 11개 섹터 ETF를 1회 배치로 수집"""
     symbols = list(dict.fromkeys(
         ["QQQ"]
         + list(watch_tuple)
@@ -623,7 +823,6 @@ def trend_short_tag(code: str) -> str:
 
 # ==================== 6단계 상태 판정 (바닥 이탈 우선 + 2거래일 돌파 안착) ====================
 def _near_ceiling_threshold(floor: float, ceil: float, atm_iv: float = 30.0) -> float:
-    """종목별 변동성(1일 예상변동폭)과 채널 폭을 함께 반영해 천장 근접선을 설정"""
     span = max(ceil - floor, 0.0)
     daily_em_ratio = ((atm_iv / math.sqrt(252.0)) * 0.8 / 100.0) if (atm_iv and atm_iv > 0) else 0.015
     vol_margin = ceil * max(0.008, min(0.025, daily_em_ratio))
@@ -640,15 +839,6 @@ def status_label(
     prev_close: float | None = None,
     atm_iv: float = 30.0,
 ) -> str:
-    """
-    6단계 판정 (위험 우선):
-    1) 현재가 < 단기 바닥 -> 🔴 단기 바닥 이탈
-    2) 현재가 < 하락 주의선 -> 🔴 흔들림 주의
-    3) 현재가 > 천장 & 전일 종가 > 천장 (2거래일 연속 돌파) -> 🚀 천장 돌파 안착
-    4) 현재가 > 천장 (당일 돌파 · 아직 2거래일 미확정) -> ⚡ 천장 돌파 시도
-    5) 천장 근접선 <= 현재가 <= 천장 -> 🟠 천장 근처
-    6) 그 외 -> 🟢 안정 구간
-    """
     if spot < floor:
         return "🔴 단기 바닥 이탈"
     if alert_line is not None and spot < alert_line:
@@ -1160,7 +1350,6 @@ def make_fallback_pair(symbol: str, live_price: dict | None, last_good: tuple | 
 
 
 def run_watchlist_option_scan_safe(tickers: list[str], price_map: dict, force: bool = False):
-    """15분 세션 캐시 — 5분 주가 갱신으로 깨지지 않도록 분리"""
     now_ts = time.time()
     t_key = tuple(tickers)
     cached = st.session_state.get("_core_scan_cache")
@@ -1337,7 +1526,7 @@ def render_dual_channel_html(symbol: str, spot: float, short_r: dict, long_r: di
 def generate_daily_analysis(
     indices: list[dict],
     macros: list[dict],
-    credits: list[dict],
+    credit_diag: dict,
     sectors: list[dict],
     core_data: dict,
     watch_tickers: list[str],
@@ -1347,7 +1536,6 @@ def generate_daily_analysis(
 ) -> dict:
     idx_map = {x["key"]: x for x in indices if x.get("ok")}
     mac_map = {m["key"]: m for m in macros if m.get("ok")}
-    crd_map = {c["key"]: c for c in credits if c.get("ok")}
 
     ev_by_date: dict[str, list[str]] = {}
     for c in cal_rows:
@@ -1368,8 +1556,6 @@ def generate_daily_analysis(
     us10y = mac_map.get("US10Y")
     vix = mac_map.get("VIX")
     brent = mac_map.get("BRENT")
-    hy = crd_map.get("HY_OAS")
-    ccc = crd_map.get("CCC_OAS")
 
     q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
     q_al = q_s["alert_line"] or q_l["alert_line"]
@@ -1419,13 +1605,8 @@ def generate_daily_analysis(
         streak_txt = f" ({us10y['over5_streak']}거래일 연속 5%↑)" if us10y.get("over5_streak", 0) >= 2 else ""
         divergences.append(f"공포지수(VIX {vix['val']:.1f})는 차분하지만 미국 10년 금리가 {us10y['val']:.2f}%{streak_txt}로 높아 부담 지속")
 
-    if (hy and hy["level"] >= 1) or (ccc and ccc["level"] >= 1):
-        c_parts = []
-        if hy and hy["level"] >= 1:
-            c_parts.append(f"HY OAS {hy['val_str']}({hy['status']})")
-        if ccc and ccc["level"] >= 1:
-            c_parts.append(f"CCC OAS {ccc['val_str']}({ccc['status']})")
-        divergences.append(f"신용 스프레드 경계 구간: {', '.join(c_parts)}")
+    if credit_diag.get("ok") and credit_diag["level"] >= 1:
+        divergences.append(f"신용 시장: {credit_diag['regime']} — {credit_diag['trend_txt'].replace('**', '')}")
 
     if q_l["oi_pc"] >= 1.15 and q_chg > 0:
         divergences.append(f"QQQ 주가는 올랐지만 중장기 옵션 풋 비중(P/C {q_l['oi_pc']:.2f})은 여전히 높은 상태")
@@ -1487,8 +1668,8 @@ def generate_daily_analysis(
         risk_triggers.append("반도체 2차 하락 확산")
     if brent and brent["val"] >= 85:
         risk_triggers.append(f"유가(${brent['val']:.1f}) 재급등")
-    if hy and hy["level"] >= 1:
-        risk_triggers.append(f"HY 신용 스프레드({hy['val_str']}) 확대")
+    if credit_diag.get("ok") and credit_diag["level"] >= 1:
+        risk_triggers.append("신용 스프레드(HY·Single-B) 추가 확대")
     if not risk_triggers:
         risk_triggers.append("예상 밖 물가·정책 악재 출회")
     bear_tail = "QQQ 하락 폭이 더 커질 수 있습니다." if q_risk else f"QQQ 주의선({q_al_str}) 이탈과 함께 변동성이 커질 수 있습니다."
@@ -1503,6 +1684,8 @@ def generate_daily_analysis(
         flip_conds.append("미 10년 금리 5.0% 아래 이틀 연속 마감" if us10y["val"] >= 4.95 else "미 10년 금리 5.0% 재돌파 여부")
     if q_al is not None:
         flip_conds.append(f"QQQ 주의선(${q_al:,.1f}) {'회복' if q_below_alert else '방어'} 여부")
+    if credit_diag.get("ok"):
+        flip_conds.append("HY 350bp 하회·CCC 1,200bp 이하 진정 vs HY 450bp 돌파 여부")
 
     above_all, between_ma, below_all, short_only = [], [], [], []
     for sym in watch_tickers:
@@ -1628,6 +1811,7 @@ def get_calendar_rows(events: list[dict]):
 
 def build_structured_briefing(
     analysis: dict,
+    credit_diag: dict,
     indices: list[dict],
     kr_markets: list[dict],
     macros: list[dict],
@@ -1640,7 +1824,8 @@ def build_structured_briefing(
     now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
     valid_idx = [x for x in indices if x.get("ok")]
     valid_kr = [x for x in kr_markets if x.get("ok")]
-    valid_mac = [m for m in macros + credits if m.get("ok")]
+    valid_mac = [m for m in macros if m.get("ok")]
+    valid_crd = [c for c in credits if c.get("ok")]
 
     lines = [
         f"📌 [미국장 마감 데이터 자동 브리핑 | 정규장 기준: {price_date} (시간외 미반영 · 15분 지연)]",
@@ -1655,19 +1840,24 @@ def build_structured_briefing(
         f"· 다음 판정 일정: {analysis['next_events']}",
         *([f"· 확인 못한 항목(결론 미반영): {', '.join(analysis['missing'])}"] if analysis["missing"] else []),
         "",
-        "■ 1. 지수 · 환율 · 거시/신용 신호등",
+        "■ 1. 지수 · 환율 · 거시 신호등",
         " · 미국 지수: " + (" / ".join([f"{x['label']} {x['val_str']}({x['chg_pct']:+.2f}%)" for x in valid_idx]) if valid_idx else "확인 못함"),
         " · 환율/국내: " + (" / ".join([f"{x['label']} {x['val_str']}({x['chg_pct']:+.2f}%)" for x in valid_kr]) if valid_kr else "확인 못함"),
-        " · 거시/신용: " + (" / ".join([f"{m['status']} {m['label']} {m['val_str']}({m['chg_str']})" for m in valid_mac]) if valid_mac else "확인 못함"),
+        " · 거시 4대: " + (" / ".join([f"{m['status']} {m['label']} {m['val_str']}({m['chg_str']})" for m in valid_mac]) if valid_mac else "확인 못함"),
         "",
-        "■ 2. 업종 강약 & 핵심 엇박자",
+        f"■ 2. 신용 스프레드 정밀 진단 ({credit_diag['regime']})",
+        " · 3단 방화벽(FRED): " + (" / ".join([f"{c['status']} {c['label']} {c['val_str']}(1개월 {c['chg_1m_str']})" for c in valid_crd]) if valid_crd else "확인 못함"),
+        f" · 진단: {credit_diag['headline'].replace('**', '')}",
+        f" · 대응: {credit_diag['action_txt'].replace('**', '')}",
+        "",
+        "■ 3. 업종 강약 & 핵심 엇박자",
         f" · 조회된 {analysis['n_sec']}개 섹터 중 {analysis['up_cnt']}개 상승 · {analysis['dn_cnt']}개 하락",
         f" · 강세: {analysis['lead_sec']} | 부진: {analysis['lag_sec']}",
     ]
     for dv in analysis["divergences"]:
         lines.append(f" · 엇박자: {dv}")
 
-    lines.extend(["", "■ 3. 관심 종목 단기·중장기 가격 지도"])
+    lines.extend(["", "■ 4. 관심 종목 단기·중장기 가격 지도"])
     mixed_sources = len({core_data[sym][3].get("opt_state", "live") for sym in watch_tickers if sym in core_data}) > 1
     for sym in watch_tickers:
         if sym not in core_data:
@@ -1689,7 +1879,7 @@ def build_structured_briefing(
 
     lines.extend([
         "",
-        "■ 4. 추세(이평선) 요약",
+        "■ 5. 추세(이평선) 요약",
         f" · 50·200일선 위: {', '.join(analysis['above_all']) if analysis['above_all'] else '없음'}",
         f" · 50·200일선 사이: {', '.join(analysis['between_ma']) if analysis['between_ma'] else '없음'}",
         f" · 50·200일선 아래: {', '.join(analysis['below_all']) if analysis['below_all'] else '없음'}",
@@ -1706,13 +1896,19 @@ def render_macro_cards_html(items: list[dict]) -> str:
     for m in items:
         bcol = border_map.get(m.get("level", 0), "#475569")
         if m.get("ok"):
-            dt_tag = f" · {m['last_date']}" if m.get("last_date") else ""
+            if m.get("is_fred"):
+                sub_chg = f"1일 {m['chg_str']} · 1개월 {m['chg_1m_str']}"
+                avg_diff = f"장기평균 {m['lt_avg']:,.0f}bp ({m['vs_avg']:+.0f}bp)"
+                sub_line = f"{m['rule']} · {avg_diff}"
+            else:
+                sub_chg = f"전일 대비 {m['chg_str']}"
+                sub_line = f"기준: {m['rule']}"
             cards.append(
                 f'<div class="macro-card" style="border:1px solid {bcol}; border-left:4px solid {bcol};">'
                 f'<div style="font-size:11.5px; color:#94a3b8;">{html.escape(m["label"])} · <b style="color:#f8fafc;">{m["status"]}</b></div>'
-                f'<div style="font-size:18px; font-weight:700; margin:2px 0;">{html.escape(m["val_str"])} '
-                f'<span style="font-size:12px; color:#94a3b8; font-weight:400;">(전일 대비 {html.escape(m["chg_str"])})</span></div>'
-                f'<div style="font-size:10.5px; color:#64748b;">기준: {html.escape(m["rule"])}{html.escape(dt_tag)}</div>'
+                f'<div style="font-size:17.5px; font-weight:700; margin:2px 0;">{html.escape(m["val_str"])} '
+                f'<span style="font-size:11.5px; color:#94a3b8; font-weight:400;">({html.escape(sub_chg)})</span></div>'
+                f'<div style="font-size:10.5px; color:#64748b;">{html.escape(sub_line)}</div>'
                 f'</div>'
             )
         else:
@@ -1724,7 +1920,33 @@ def render_macro_cards_html(items: list[dict]) -> str:
     return (
         f'<div class="macro-grid">{"".join(cards)}</div>'
         f'<div style="font-size:11px; color:#94a3b8; margin-bottom:6px;">'
-        f'※ 테두리 색상 = 위험도 신호등 (🟢 안정 · 🟠 경계 · 🔴 위험) | HY·CCC 스프레드는 FRED 공식 일간 지수</div>'
+        f'※ 테두리 색상 = 위험도 신호등 (🟢 안정 · 🟠 경계 · 🔴 위험) | 신용 지표는 FRED ICE BofA 공식 지수</div>'
+    )
+
+
+def render_credit_analysis_html(credit_diag: dict) -> str:
+    bcol = {0: "#22c55e", 1: "#f59e0b", 2: "#ef4444"}.get(credit_diag.get("level", 0), "#475569")
+    dt_str = f" · FRED 기준 {credit_diag['last_date']}" if credit_diag.get("last_date") else ""
+    div_block = (
+        f'<div style="margin-top:6px; padding:7px 9px; background:#1e293b; border-radius:8px; font-size:12.5px; color:#fde68a;">'
+        f'⚡ <b>채권 vs 주식/금리 체크:</b> {html.escape(credit_diag["divergence_txt"])}</div>'
+        if credit_diag.get("divergence_txt") else ""
+    )
+    trend_block = (
+        f'<div style="margin-top:5px; font-size:12.5px; color:#cbd5e1;">📈 <b>최근 1개월 추세:</b> {md_bold_to_html(credit_diag["trend_txt"])}</div>'
+        if credit_diag.get("trend_txt") else ""
+    )
+    return (
+        f'<div class="credit-box" style="border-left:5px solid {bcol};">'
+        f'<div style="font-size:12px; color:#94a3b8; margin-bottom:4px;">💳 <b>신용 스프레드 국면 진단</b>{html.escape(dt_str)}</div>'
+        f'<div style="font-size:15px; font-weight:800; margin-bottom:6px;">{html.escape(credit_diag["regime"])}</div>'
+        f'<div style="margin-bottom:6px;">{md_bold_to_html(credit_diag["headline"])}</div>'
+        f'<div style="font-size:12.5px; color:#cbd5e1;">{md_bold_to_html(credit_diag["firewall_txt"])}</div>'
+        f'{trend_block}'
+        f'{div_block}'
+        f'<div style="margin-top:7px; padding-top:7px; border-top:1px solid #334155; font-size:12.5px; color:#e2e8f0;">'
+        f'🧭 <b>실전 대응 기준:</b> {md_bold_to_html(credit_diag["action_txt"])}</div>'
+        f'</div>'
     )
 
 
@@ -1777,8 +1999,17 @@ now_kst_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
 if menu != "📅 주요일정":
     price_map = fetch_all_market_prices(tuple(watch_tickers))
     macro_data = parse_macro_from_batch(price_map)
-    credit_data = fetch_fred_credit_spreads()
+    credit_data, credit_hist_df = fetch_fred_credit_spreads()
     all_risk_indicators = macro_data + credit_data
+
+    spx_p = price_map.get("^GSPC") or price_map.get("SPY")
+    us10y_item = next((m for m in macro_data if m["key"] == "US10Y" and m.get("ok")), None)
+    credit_diag = analyze_credit_spreads(
+        credit_data,
+        spx_chg=spx_p["chg_pct"] if isinstance(spx_p, dict) else None,
+        us10y_val=us10y_item["val"] if us10y_item else None,
+        us10y_chg=us10y_item["chg_pct"] if us10y_item else None,
+    )
 
     do_force = bool(st.session_state.force_core_rescan)
     st.session_state.force_core_rescan = False
@@ -1860,12 +2091,12 @@ if menu != "📅 주요일정":
     st.markdown(
         f'<div class="top-signal-bar" style="background:{sig_bg}">'
         f'<b>나스닥(QQQ) {q_st}</b> · {q_price_txt} &nbsp;|&nbsp; '
-        f'거시·신용 경보 <b>🔴 {d_cnt} · 🟠 {w_cnt}{x_txt}</b>'
+        f'거시·신용 <b>🔴 {d_cnt} · 🟠 {w_cnt}{x_txt}</b> ({html.escape(credit_diag["regime"].split("(")[0].strip())})'
         f'</div>',
         unsafe_allow_html=True,
     )
 
-    with st.expander("🚦 거시 4대 + FRED 신용 스프레드(HY·CCC) & QQQ 상세 채널 펼치기", expanded=False):
+    with st.expander("🚦 거시 4대 + 3단 신용 방화벽(HY·Single-B·CCC) & QQQ 상세 펼치기", expanded=False):
         st.markdown(render_macro_cards_html(all_risk_indicators), unsafe_allow_html=True)
         st.markdown(
             f"- **QQQ 단기 바닥–천장(1–2주):** `${q_s['floor']:,.0f}` – `${q_s['ceil']:,.0f}` · 주의선 `{q_al_lbl}` ({q_cush_txt})\n"
@@ -1873,7 +2104,7 @@ if menu != "📅 주요일정":
         )
 
 
-# ==================== MENU 1: 마감 브리핑 ====================
+# ==================== MENU 1: 마감 브리핑 + 신용 스프레드 정밀 분석 ====================
 if menu == "📰 브리핑":
     indices = parse_specs_from_batch(price_map, INDEX_SPECS)
     kr_markets = parse_specs_from_batch(price_map, KR_MARKET_SPECS)
@@ -1884,7 +2115,7 @@ if menu == "📰 브리핑":
         placeholder="예: 트럼프 대중 칩법안 서명 방침 / 미·중 휴전 연장 (뉴스 원인은 직접 확인 필요)",
     )
 
-    analysis = generate_daily_analysis(indices, macro_data, credit_data, sectors, core_data, watch_tickers, price_map, cal_rows, user_headline)
+    analysis = generate_daily_analysis(indices, macro_data, credit_diag, sectors, core_data, watch_tickers, price_map, cal_rows, user_headline)
 
     if not analysis["ok"]:
         st.error(
@@ -1895,6 +2126,8 @@ if menu == "📰 브리핑":
             f"- **확인 못한 항목:** {', '.join(analysis['missing'])}\n"
             f"- **다음 판정 이벤트:** {analysis['next_events']}"
         )
+        st.markdown("##### 💳 신용 스프레드 3단 방화벽 진단 (FRED)")
+        st.markdown(render_credit_analysis_html(credit_diag), unsafe_allow_html=True)
         st.stop()
 
     st.markdown(
@@ -1916,6 +2149,24 @@ if menu == "📰 브리핑":
     )
     if analysis["missing"]:
         st.warning(f"⚠️ 확인 못한 항목이 있어 결론에 반영하지 않았습니다: {', '.join(analysis['missing'])}")
+
+    # 신용 스프레드 3단 방화벽 정밀 분석 패널 (수치 + 해석 + 90일 추이 차트)
+    st.markdown("##### 💳 신용 스프레드 정밀 분석 (HY 전체 · Single-B · CCC 3단 방화벽)")
+    st.markdown(render_credit_analysis_html(credit_diag), unsafe_allow_html=True)
+    st.markdown(render_macro_cards_html(credit_data), unsafe_allow_html=True)
+
+    if not credit_hist_df.empty and len(credit_hist_df) >= 5:
+        st.plotly_chart(build_credit_trend_chart(credit_hist_df), use_container_width=True)
+
+    with st.expander("📖 신용 스프레드 10초 읽는 법 (왜 HY·Single-B·CCC를 같이 보나?)", expanded=False):
+        st.markdown(
+            """
+            - **신용 스프레드(OAS)란?** 미국 국채(안전 금리) 대비 기업이 돈을 빌릴 때 추가로 얹어주는 **위험 이자(부도 보험료)**입니다. 숫자가 높을수록 기업 자금 조달이 힘들어졌다는 뜻입니다.
+            - **1단계 — CCC 이하 (최하위 한계기업):** 빚이 많고 현금흐름이 약한 기업·네오클라우드·취약 중소기업이 가장 먼저 타격을 받습니다. *(장기 평균 ~1,099bp · 경계 1,200bp · 위험 1,500bp)*
+            - **2단계 — Single-B (중간 방화벽):** 최하위 기업의 위기가 일반 정크·중견기업으로 번지는지 가르는 중간 경계선입니다. *(경계 430bp · 위험 550bp)*
+            - **3단계 — HY 전체 (미국 기업 신용 전반):** 이 수치까지 450–500bp를 넘어가면 국지적 조정이 아니라 **시스템 전반의 신용 경색**으로 해석합니다. *(장기 평균 ~514bp · 안정 350bp 이하 · 위험 450bp 이상)*
+            """
+        )
 
     st.markdown("##### 📊 미국 주요 지수 마감 (정규장)")
     idx_cards = []
@@ -1991,7 +2242,7 @@ if menu == "📰 브리핑":
 
     with st.expander("📋 단톡방 · 메모장 복사용 마감 브리핑 (펼쳐서 우측 상단 복사)", expanded=False):
         briefing_txt = build_structured_briefing(
-            analysis, indices, kr_markets, macro_data, credit_data, core_data, watch_tickers, price_date, opt_source_str
+            analysis, credit_diag, indices, kr_markets, macro_data, credit_data, core_data, watch_tickers, price_date, opt_source_str
         )
         render_code_wrapped(briefing_txt)
 
