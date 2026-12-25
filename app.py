@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import math
+import time
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -10,16 +10,27 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="미국주식 가격 지도 (단기·중장기 채널)",
+    page_title="미국주식 쉬운 가격 지도 v5.1",
     page_icon="🗺️",
     layout="centered",
 )
 
 KST = timezone(timedelta(hours=9))
-
 CORE_TICKERS = ["QQQ", "GOOGL", "ANT", "SPCX", "PLTR", "ANET", "NVDA", "AMZN", "META"]
 
-# 개인 목표 매도가 (기본 화면에서는 숨김 — 체크박스 켤 때만 표시)
+# 야후 옵션 일시 지연 시에도 화면이 비지 않도록 최근 검증 기준값(12/24 마감) 내장
+BASELINE_CHANNELS = {
+    "QQQ":   {"spot": 680.84, "s_fl": 660.0, "s_ce": 680.0, "l_fl": 600.0, "l_ce": 700.0, "al": 669.4, "center": 667.0, "oi_pc": 1.21, "iv": 16.8, "em_s": 1.8, "em_l": 3.2},
+    "GOOGL": {"spot": 292.91, "s_fl": 275.0, "s_ce": 300.0, "l_fl": 250.0, "l_ce": 306.0, "al": 274.3, "center": 285.0, "oi_pc": 0.70, "iv": 30.7, "em_s": 2.7, "em_l": 5.7},
+    "ANT":   {"spot": 157.05, "s_fl": 140.0, "s_ce": 160.0, "l_fl": 100.0, "l_ce": 175.0, "al": 140.0, "center": 125.0, "oi_pc": 1.22, "iv": 71.6, "em_s": 7.0, "em_l": 14.1},
+    "SPCX":  {"spot": 155.15, "s_fl": 145.0, "s_ce": 160.0, "l_fl": 135.0, "l_ce": 166.0, "al": 146.6, "center": 145.0, "oi_pc": 0.90, "iv": 42.7, "em_s": 3.6, "em_l": 7.1},
+    "PLTR":  {"spot": 208.16, "s_fl": 200.0, "s_ce": 210.0, "l_fl": 150.0, "l_ce": 225.0, "al": 181.6, "center": 180.0, "oi_pc": 0.94, "iv": 38.6, "em_s": 3.1, "em_l": 7.1},
+    "ANET":  {"spot": 234.54, "s_fl": 220.0, "s_ce": 240.0, "l_fl": 165.0, "l_ce": 255.0, "al": 175.9, "center": 150.0, "oi_pc": 0.98, "iv": 49.8, "em_s": 4.5, "em_l": 9.6},
+    "NVDA":  {"spot": 141.83, "s_fl": 135.0, "s_ce": 140.0, "l_fl": 120.0, "l_ce": 155.0, "al": 134.0, "center": 155.0, "oi_pc": 0.73, "iv": 45.7, "em_s": 4.0, "em_l": 8.6},
+    "AMZN":  {"spot": 274.21, "s_fl": 260.0, "s_ce": 275.0, "l_fl": 230.0, "l_ce": 288.0, "al": 240.0, "center": 250.0, "oi_pc": 0.58, "iv": 28.4, "em_s": 2.9, "em_l": 5.4},
+    "META":  {"spot": 736.89, "s_fl": 700.0, "s_ce": 750.0, "l_fl": 500.0, "l_ce": 766.0, "al": 601.2, "center": 665.0, "oi_pc": 0.70, "iv": 30.7, "em_s": 3.0, "em_l": 5.0},
+}
+
 TARGET_PLANS = {
     "GOOGL": {"t1": 293.0, "q1": 150, "t2": 300.0, "q2": 150, "note": "단일 비중 축소 1순위"},
     "ANT": {"t1": 158.0, "q1": 100, "t2": 164.0, "q2": 80, "note": "1/5 락업 전 원금 100% 회수"},
@@ -69,185 +80,26 @@ EVENT_CALENDAR = [
 ]
 
 
-# ==================== 계산 엔진 ====================
-def bs_gamma(S, K, T, r, sigma):
-    sigma = np.maximum(sigma, 1e-4)
-    T = max(float(T), 1.0 / 365.0)
-    sqrt_t = math.sqrt(T)
-    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * sqrt_t)
-    pdf = np.exp(-0.5 * d1**2) / math.sqrt(2.0 * math.pi)
-    return pdf / (S * sigma * sqrt_t)
-
-
-def get_dte(expiry_str: str) -> int:
-    now = datetime.now(timezone.utc).date()
-    exp_date = datetime.strptime(expiry_str, "%Y-%m-%d").date()
-    return max((exp_date - now).days, 1)
-
-
-def pick_short_and_long_expiries(expirations: list[str]):
-    """단기(1~14일, 1~2주)와 중장기(25~90일, 1~3개월) 대표 만기 자동 선정"""
-    if not expirations:
-        return None, None
-    now = datetime.now(timezone.utc).date()
-    parsed = [(e, max((datetime.strptime(e, "%Y-%m-%d").date() - now).days, 1)) for e in expirations]
-    parsed = [p for p in parsed if p[1] >= 1]
-    if not parsed:
-        return expirations[0], expirations[-1]
-
-    # 단기: 4~14일 중 7~10일에 가장 가까운 만기, 없으면 21일 이내 가장 가까운 만기
-    short_pool = [p for p in parsed if 3 <= p[1] <= 16]
-    if short_pool:
-        short_exp = min(short_pool, key=lambda x: abs(x[1] - 8))[0]
-    else:
-        short_exp = min(parsed, key=lambda x: abs(x[1] - 10))[0]
-
-    # 중장기: 25~100일 중 45~55일에 가장 가까운 월물, 없으면 short보다 먼 만기
-    long_pool = [p for p in parsed if 25 <= p[1] <= 105 and p[0] != short_exp]
-    if long_pool:
-        long_exp = min(long_pool, key=lambda x: abs(x[1] - 50))[0]
-    else:
-        far_pool = [p for p in parsed if p[0] != short_exp]
-        long_exp = min(far_pool, key=lambda x: abs(x[1] - 50))[0] if far_pool else short_exp
-
-    return short_exp, long_exp
-
-
-def select_expirations_by_targets(expirations: list, targets: list, max_dte: int | None = None) -> list:
-    if not expirations:
-        return []
-    now = datetime.now(timezone.utc).date()
-    parsed = []
-    for e in expirations:
-        d = (datetime.strptime(e, "%Y-%m-%d").date() - now).days
-        if d >= 0:
-            parsed.append((e, max(d, 1)))
-    if not parsed:
-        return [expirations[0]]
-
-    pool = [p for p in parsed if max_dte is None or p[1] <= max_dte]
-    if not pool:
-        pool = parsed[:2]
-
-    chosen, chosen_set = [], set()
-    for tgt in targets:
-        best, best_diff = None, 1e9
-        for e, d in pool:
-            if e in chosen_set:
-                continue
-            if abs(d - tgt) < best_diff:
-                best_diff = abs(d - tgt)
-                best = e
-        if best is not None:
-            chosen.append(best)
-            chosen_set.add(best)
-    chosen.sort()
-    return chosen if chosen else [pool[0][0]]
-
-
-def _fetch_one_macro(spec: dict) -> dict:
-    for sym in spec["tickers"]:
-        try:
-            hist = yf.Ticker(sym).history(period="5d")
-            if hist is None or hist.empty:
-                continue
-            closes = hist["Close"].dropna()
-            if closes.empty:
-                continue
-            val = float(closes.iloc[-1])
-            prev = float(closes.iloc[-2]) if len(closes) >= 2 else val
-            if spec["scale_10y"] and val > 20.0:
-                val /= 10.0
-                prev /= 10.0
-            chg_pct = ((val - prev) / prev * 100.0) if prev else 0.0
-            if val >= spec["danger"]:
-                status, level = "🔴 위험", 2
-            elif val >= spec["warn"]:
-                status, level = "🟠 경계", 1
-            else:
-                status, level = "🟢 안정", 0
-            return {
-                "key": spec["key"],
-                "label": spec["label"],
-                "ok": True,
-                "val": val,
-                "val_str": spec["fmt"].format(val),
-                "chg_pct": chg_pct,
-                "status": status,
-                "level": level,
-            }
-        except Exception:
-            continue
-    return {"key": spec["key"], "label": spec["label"], "ok": False, "status": "⚪ 확인불가", "level": 0}
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_macro_alerts() -> list[dict]:
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        return list(ex.map(_fetch_one_macro, MACRO_SPECS))
-
-
-def _fetch_one_index(spec: dict) -> dict:
-    for sym in spec["tickers"]:
-        try:
-            hist = yf.Ticker(sym).history(period="5d")
-            if hist is None or hist.empty:
-                continue
-            closes = hist["Close"].dropna()
-            if closes.empty:
-                continue
-            val = float(closes.iloc[-1])
-            prev = float(closes.iloc[-2]) if len(closes) >= 2 else val
-            chg_pct = ((val - prev) / prev * 100.0) if prev else 0.0
-            return {
-                "key": spec["key"],
-                "label": spec["label"],
-                "ok": True,
-                "val": val,
-                "val_str": spec["fmt"].format(val),
-                "chg_pct": chg_pct,
-                "last_date": str(closes.index[-1].date()),
-            }
-        except Exception:
-            continue
-    return {"key": spec["key"], "label": spec["label"], "ok": False}
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_market_indices() -> list[dict]:
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        return list(ex.map(_fetch_one_index, INDEX_SPECS))
-
-
-def _extract_news_item(item: dict) -> dict | None:
-    if not isinstance(item, dict):
-        return None
-    content = item.get("content") if isinstance(item.get("content"), dict) else item
-    title = content.get("title") or item.get("title")
-    if not title:
-        return None
-    provider = content.get("provider")
-    pub = provider.get("displayName") if isinstance(provider, dict) else (item.get("publisher") or "Yahoo Finance")
-    url_obj = content.get("canonicalUrl") or content.get("clickThroughUrl")
-    link = url_obj.get("url") if isinstance(url_obj, dict) else (item.get("link") or "")
-    pub_date = str(content.get("pubDate") or "")[:10]
-    return {"title": title, "publisher": pub, "link": link, "date": pub_date}
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def fetch_ticker_news(symbol: str, limit: int = 5) -> list[dict]:
+# ==================== 안전한 일괄 가격 조회 (야후 차단 방지) ====================
+def _extract_close_series(raw_df: pd.DataFrame, sym: str) -> pd.Series:
+    if raw_df is None or raw_df.empty:
+        return pd.Series(dtype=float)
     try:
-        raw = yf.Ticker(symbol).news or []
-        out = []
-        for item in raw:
-            parsed = _extract_news_item(item)
-            if parsed:
-                out.append(parsed)
-            if len(out) >= limit:
-                break
-        return out
+        if isinstance(raw_df.columns, pd.MultiIndex):
+            lvl0 = raw_df.columns.get_level_values(0)
+            if sym in lvl0:
+                sub = raw_df[sym]
+                if isinstance(sub, pd.DataFrame) and "Close" in sub.columns:
+                    return pd.to_numeric(sub["Close"], errors="coerce").dropna()
+            if "Close" in lvl0:
+                sub = raw_df["Close"]
+                if isinstance(sub, pd.DataFrame) and sym in sub.columns:
+                    return pd.to_numeric(sub[sym], errors="coerce").dropna()
+        elif "Close" in raw_df.columns:
+            return pd.to_numeric(raw_df["Close"], errors="coerce").dropna()
     except Exception:
-        return []
+        pass
+    return pd.Series(dtype=float)
 
 
 def compute_hv20(closes: pd.Series) -> float | None:
@@ -261,48 +113,173 @@ def compute_hv20(closes: pd.Series) -> float | None:
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_ticker_meta(symbol: str):
+def fetch_all_market_prices() -> dict:
+    """9종목 + 거시 4종 + 지수 5종을 단 1번의 배치 요청으로 안전하게 수집"""
+    symbols = list(dict.fromkeys(
+        CORE_TICKERS
+        + [t for s in MACRO_SPECS for t in s["tickers"]]
+        + [t for s in INDEX_SPECS for t in s["tickers"]]
+    ))
+    out = {}
+    try:
+        raw = yf.download(
+            symbols,
+            period="2mo",
+            interval="1d",
+            group_by="ticker",
+            auto_adjust=False,
+            progress=False,
+            threads=False,
+        )
+        for sym in symbols:
+            closes = _extract_close_series(raw, sym)
+            if len(closes) >= 1:
+                spot = float(closes.iloc[-1])
+                prev = float(closes.iloc[-2]) if len(closes) >= 2 else spot
+                chg_pct = ((spot - prev) / prev * 100.0) if prev else 0.0
+                out[sym] = {
+                    "spot": spot,
+                    "prev": prev,
+                    "chg_pct": chg_pct,
+                    "hv20": compute_hv20(closes),
+                    "last_date": str(closes.index[-1].date()),
+                }
+    except Exception:
+        pass
+    return out
+
+
+def parse_macro_from_batch(price_map: dict) -> list[dict]:
+    res = []
+    for spec in MACRO_SPECS:
+        found = None
+        for sym in spec["tickers"]:
+            if sym in price_map:
+                found = price_map[sym]
+                break
+        if not found:
+            res.append({"key": spec["key"], "label": spec["label"], "ok": False, "status": "⚪ 대기", "level": 0})
+            continue
+        val, prev = found["spot"], found["prev"]
+        if spec["scale_10y"] and val > 20.0:
+            val /= 10.0
+            prev /= 10.0
+        chg_pct = ((val - prev) / prev * 100.0) if prev else 0.0
+        if val >= spec["danger"]:
+            status, level = "🔴 위험", 2
+        elif val >= spec["warn"]:
+            status, level = "🟠 경계", 1
+        else:
+            status, level = "🟢 안정", 0
+        res.append({
+            "key": spec["key"], "label": spec["label"], "ok": True,
+            "val": val, "val_str": spec["fmt"].format(val),
+            "chg_pct": chg_pct, "status": status, "level": level,
+        })
+    return res
+
+
+def parse_indices_from_batch(price_map: dict) -> list[dict]:
+    res = []
+    for spec in INDEX_SPECS:
+        found = None
+        for sym in spec["tickers"]:
+            if sym in price_map:
+                found = price_map[sym]
+                break
+        if not found:
+            res.append({"key": spec["key"], "label": spec["label"], "ok": False})
+            continue
+        res.append({
+            "key": spec["key"], "label": spec["label"], "ok": True,
+            "val": found["spot"], "val_str": spec["fmt"].format(found["spot"]),
+            "chg_pct": found["chg_pct"], "last_date": found["last_date"],
+        })
+    return res
+
+
+# ==================== 옵션 계산 엔진 ====================
+def bs_gamma(S, K, T, r, sigma):
+    sigma = np.maximum(sigma, 1e-4)
+    T = max(float(T), 1.0 / 365.0)
+    sqrt_t = math.sqrt(T)
+    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * sqrt_t)
+    pdf = np.exp(-0.5 * d1**2) / math.sqrt(2.0 * math.pi)
+    return pdf / (S * sigma * sqrt_t)
+
+
+def get_dte(expiry_str: str) -> int:
+    now = datetime.now(timezone.utc).date()
+    return max((datetime.strptime(expiry_str, "%Y-%m-%d").date() - now).days, 1)
+
+
+def pick_short_and_long_expiries(expirations: list[str]):
+    if not expirations:
+        return None, None
+    now = datetime.now(timezone.utc).date()
+    parsed = [(e, max((datetime.strptime(e, "%Y-%m-%d").date() - now).days, 1)) for e in expirations]
+    short_pool = [p for p in parsed if 3 <= p[1] <= 16]
+    short_exp = min(short_pool, key=lambda x: abs(x[1] - 8))[0] if short_pool else min(parsed, key=lambda x: abs(x[1] - 10))[0]
+
+    long_pool = [p for p in parsed if 25 <= p[1] <= 105 and p[0] != short_exp]
+    if long_pool:
+        long_exp = min(long_pool, key=lambda x: abs(x[1] - 50))[0]
+    else:
+        far_pool = [p for p in parsed if p[0] != short_exp]
+        long_exp = min(far_pool, key=lambda x: abs(x[1] - 50))[0] if far_pool else short_exp
+    return short_exp, long_exp
+
+
+def select_expirations_by_targets(expirations: list, targets: list, max_dte: int = 120) -> list:
+    if not expirations:
+        return []
+    now = datetime.now(timezone.utc).date()
+    parsed = [(e, max((datetime.strptime(e, "%Y-%m-%d").date() - now).days, 1)) for e in expirations]
+    pool = [p for p in parsed if p[1] <= max_dte] or parsed[:2]
+    chosen, seen = [], set()
+    for tgt in targets:
+        cand = [p for p in pool if p[0] not in seen]
+        if not cand:
+            break
+        best = min(cand, key=lambda x: abs(x[1] - tgt))[0]
+        chosen.append(best)
+        seen.add(best)
+    return sorted(chosen) if chosen else [pool[0][0]]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def get_single_ticker_meta(symbol: str, cached_price: dict | None = None):
     try:
         tk = yf.Ticker(symbol)
-        hist = tk.history(period="3mo")
-        spot, prev_close = None, None
-        try:
-            fi = tk.fast_info
-            spot = fi.get("lastPrice") or fi.get("last_price")
-            prev_close = fi.get("previousClose") or fi.get("previous_close")
-        except Exception:
-            pass
+        spot = cached_price["spot"] if cached_price else None
+        chg_pct = cached_price["chg_pct"] if cached_price else 0.0
+        hv20 = cached_price["hv20"] if cached_price else None
 
-        hv20, last_date = None, ""
-        if hist is not None and not hist.empty:
-            closes = hist["Close"].dropna()
-            if not closes.empty:
-                hv20 = compute_hv20(closes)
-                last_date = str(closes.index[-1].date())
-                if spot is None:
+        if spot is None:
+            hist = tk.history(period="2mo")
+            if hist is not None and not hist.empty:
+                closes = hist["Close"].dropna()
+                if not closes.empty:
                     spot = float(closes.iloc[-1])
-                if prev_close is None:
-                    prev_close = float(closes.iloc[-2]) if len(closes) >= 2 else spot
+                    prev = float(closes.iloc[-2]) if len(closes) >= 2 else spot
+                    chg_pct = ((spot - prev) / prev * 100.0) if prev else 0.0
+                    hv20 = compute_hv20(closes)
 
         if spot is None:
             return None
 
-        expirations = list(tk.options) if tk.options else []
-        chg_pct = ((spot - prev_close) / prev_close * 100.0) if prev_close else 0.0
-        return {
-            "symbol": symbol,
-            "spot": float(spot),
-            "prev_close": float(prev_close) if prev_close else float(spot),
-            "chg_pct": float(chg_pct),
-            "hv20": hv20,
-            "last_date": last_date,
-            "expirations": expirations,
-        }
+        expirations = []
+        try:
+            expirations = list(tk.options) if tk.options else []
+        except Exception:
+            expirations = []
+
+        return {"symbol": symbol, "spot": float(spot), "chg_pct": float(chg_pct), "hv20": hv20, "expirations": expirations}
     except Exception:
         return None
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def fetch_option_chain(symbol: str, expiry: str):
     chain = yf.Ticker(symbol).option_chain(expiry)
     calls, puts = chain.calls.copy(), chain.puts.copy()
@@ -315,185 +292,197 @@ def fetch_option_chain(symbol: str, expiry: str):
     return calls, puts
 
 
-def prepare_expiry_df(spot: float, expiry: str, calls: pd.DataFrame, puts: pd.DataFrame):
-    dte = get_dte(expiry)
-    T = dte / 365.0
-    r = 0.0425
-
-    valid_ivs = pd.concat([
-        calls.loc[calls["impliedVolatility"] > 0.05, "impliedVolatility"],
-        puts.loc[puts["impliedVolatility"] > 0.05, "impliedVolatility"],
-    ])
-    fallback_iv = float(valid_ivs.median()) if len(valid_ivs) > 0 else 0.35
-    holiday_fallback = len(valid_ivs) == 0
-
-    c_sub = calls[["strike", "openInterest", "volume", "impliedVolatility"]].copy()
-    p_sub = puts[["strike", "openInterest", "volume", "impliedVolatility"]].copy()
-    c_sub["c_iv"] = np.where(c_sub["impliedVolatility"] > 0.05, c_sub["impliedVolatility"], fallback_iv)
-    p_sub["p_iv"] = np.where(p_sub["impliedVolatility"] > 0.05, p_sub["impliedVolatility"], fallback_iv)
-
-    c_sub = c_sub.groupby("strike", as_index=False).agg(c_oi=("openInterest", "sum"), c_vol=("volume", "sum"), c_iv=("c_iv", "mean"))
-    p_sub = p_sub.groupby("strike", as_index=False).agg(p_oi=("openInterest", "sum"), p_vol=("volume", "sum"), p_iv=("p_iv", "mean"))
-
-    df = pd.merge(c_sub, p_sub, on="strike", how="outer").fillna(0.0).sort_values("strike")
-    df["c_iv"] = np.where(df["c_iv"] > 0.05, df["c_iv"], fallback_iv)
-    df["p_iv"] = np.where(df["p_iv"] > 0.05, df["p_iv"], fallback_iv)
-
-    c_gam = bs_gamma(spot, df["strike"].values, T, r, df["c_iv"].values)
-    p_gam = bs_gamma(spot, df["strike"].values, T, r, df["p_iv"].values)
-    df["c_gex"] = c_gam * df["c_oi"].values * 100.0 * spot * spot * 0.01 / 1e6
-    df["p_gex"] = -p_gam * df["p_oi"].values * 100.0 * spot * spot * 0.01 / 1e6
-    df["net_gex"] = df["c_gex"] + df["p_gex"]
-    return df, dte, T, holiday_fallback
-
-
-def find_zero_gamma(spot: float, expiry_slices: list) -> float | None:
-    if not expiry_slices:
-        return None
-    r = 0.0425
-    grid = np.linspace(spot * 0.72, spot * 1.28, 61)
-    s_col = grid[:, None]
-    total_curve = np.zeros(len(grid))
-
-    for T, near in expiry_slices:
-        if near.empty:
-            continue
-        k_row = near["strike"].values[None, :]
-        coi = near["c_oi"].values[None, :]
-        poi = near["p_oi"].values[None, :]
-        civ = near["c_iv"].values[None, :]
-        piv = near["p_iv"].values[None, :]
-        total_curve += np.sum(bs_gamma(s_col, k_row, T, r, civ) * coi - bs_gamma(s_col, k_row, T, r, piv) * poi, axis=1)
-
-    zg, best_dist = None, 1e9
-    for i in range(len(grid) - 1):
-        v1, v2 = total_curve[i], total_curve[i + 1]
-        if v1 == 0:
-            cand = float(grid[i])
-        elif v1 * v2 < 0:
-            cand = float(grid[i] + abs(v1) / (abs(v1) + abs(v2)) * (grid[i + 1] - grid[i]))
-        else:
-            continue
-        if abs(cand - spot) < best_dist:
-            best_dist = abs(cand - spot)
-            zg = cand
-    return zg
-
-
-def extract_walls(spot: float, agg_df: pd.DataFrame, wide: bool = False):
-    lo_mult, hi_mult = (0.62, 1.38) if wide else (0.75, 1.25)
-    near = agg_df[(agg_df["strike"] >= spot * lo_mult) & (agg_df["strike"] <= spot * hi_mult)].copy()
-    if near.empty:
-        near = agg_df.copy()
-
-    # 천장(저항): 현재가 위쪽(97% 이상)에서 가장 두꺼운 콜 매물대
-    up_zone = near[near["strike"] >= spot * 0.97]
-    if not up_zone.empty and up_zone["c_oi"].max() > 0:
-        if wide:
-            call_wall = float(up_zone.loc[up_zone["c_oi"].idxmax(), "strike"])
-        else:
-            call_wall = float(up_zone.loc[up_zone["c_gex"].idxmax(), "strike"]) if up_zone["c_gex"].max() > 0 else float(up_zone.loc[up_zone["c_oi"].idxmax(), "strike"])
-    else:
-        call_wall = float(near.loc[near["c_oi"].idxmax(), "strike"]) if near["c_oi"].max() > 0 else spot
-
-    # 바닥(지지): 현재가 아래쪽(103% 이하)에서 가장 두꺼운 풋 매물대
-    dn_zone = near[near["strike"] <= spot * 1.03]
-    if not dn_zone.empty and dn_zone["p_oi"].max() > 0:
-        if wide:
-            put_wall = float(dn_zone.loc[dn_zone["p_oi"].idxmax(), "strike"])
-        else:
-            put_wall = float(dn_zone.loc[dn_zone["p_gex"].idxmin(), "strike"]) if dn_zone["p_gex"].min() < 0 else float(dn_zone.loc[dn_zone["p_oi"].idxmax(), "strike"])
-    else:
-        put_wall = float(near.loc[near["p_oi"].idxmax(), "strike"]) if near["p_oi"].max() > 0 else spot
-
-    # 2차 저항 / 2차 바닥 (초보자용 보조 가격대)
-    up2 = up_zone[up_zone["strike"] > call_wall]
-    ceil2 = float(up2.loc[up2["c_oi"].idxmax(), "strike"]) if not up2.empty and up2["c_oi"].max() > 0 else None
-    dn2 = dn_zone[dn_zone["strike"] < put_wall]
-    floor2 = float(dn2.loc[dn2["p_oi"].idxmax(), "strike"]) if not dn2.empty and dn2["p_oi"].max() > 0 else None
-
-    return call_wall, put_wall, ceil2, floor2, near
-
-
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=600, show_spinner=False)
 def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False):
-    calls, puts = fetch_option_chain(symbol, expiry)
-    df, dte, T, hf = prepare_expiry_df(spot, expiry, calls, puts)
-    call_wall, put_wall, ceil2, floor2, near = extract_walls(spot, df, wide=wide)
-    zg = find_zero_gamma(spot, [(T, near)])
+    try:
+        calls, puts = fetch_option_chain(symbol, expiry)
+        if calls.empty and puts.empty:
+            return None
 
-    atm_rows = near.iloc[(near["strike"] - spot).abs().argsort()[:2]]
-    atm_iv = float(np.mean([atm_rows["c_iv"].mean(), atm_rows["p_iv"].mean()]))
-    em_dollar = spot * atm_iv * math.sqrt(T)
-    em_pct = (em_dollar / spot) * 100.0
+        dte = get_dte(expiry)
+        T = dte / 365.0
+        r = 0.0425
 
-    # 중심가(Max Pain)
-    k_arr = near["strike"].values
-    coi_arr, poi_arr = near["c_oi"].values, near["p_oi"].values
-    payouts = [float(np.sum(np.maximum(kt - k_arr, 0.0) * coi_arr) + np.sum(np.maximum(k_arr - kt, 0.0) * poi_arr)) for kt in k_arr]
-    center_price = float(k_arr[int(np.argmin(payouts))]) if payouts else spot
+        valid_ivs = pd.concat([
+            calls.loc[calls["impliedVolatility"] > 0.05, "impliedVolatility"],
+            puts.loc[puts["impliedVolatility"] > 0.05, "impliedVolatility"],
+        ])
+        fallback_iv = float(valid_ivs.median()) if len(valid_ivs) > 0 else 0.35
 
-    tot_c_vol, tot_p_vol = float(df["c_vol"].sum()), float(df["p_vol"].sum())
-    tot_c_oi, tot_p_oi = float(df["c_oi"].sum()), float(df["p_oi"].sum())
-    vol_pc = (tot_p_vol / tot_c_vol) if tot_c_vol > 0 else 0.0
-    oi_pc = (tot_p_oi / tot_c_oi) if tot_c_oi > 0 else 0.0
+        c_sub = calls[["strike", "openInterest", "volume", "impliedVolatility"]].copy() if not calls.empty else pd.DataFrame(columns=["strike", "openInterest", "volume", "impliedVolatility"])
+        p_sub = puts[["strike", "openInterest", "volume", "impliedVolatility"]].copy() if not puts.empty else pd.DataFrame(columns=["strike", "openInterest", "volume", "impliedVolatility"])
 
-    # 돌파 여부 체크 (천장이 현재가보다 낮으면 예상 상단을 1차 상단으로 안내)
-    breakout = spot > call_wall * 1.01
-    eff_high = max(call_wall, round(spot + em_dollar, 1)) if breakout else call_wall
-    eff_low = min(put_wall, round(spot - em_dollar, 1)) if spot < put_wall * 0.99 else put_wall
+        c_sub["c_iv"] = np.where(c_sub["impliedVolatility"] > 0.05, c_sub["impliedVolatility"], fallback_iv) if not c_sub.empty else []
+        p_sub["p_iv"] = np.where(p_sub["impliedVolatility"] > 0.05, p_sub["impliedVolatility"], fallback_iv) if not p_sub.empty else []
 
-    return {
-        "expiry": expiry,
-        "dte": dte,
-        "atm_iv": atm_iv * 100.0,
-        "em_pct": em_pct,
-        "em_low": spot - em_dollar,
-        "em_high": spot + em_dollar,
-        "ceil": call_wall,
-        "ceil2": ceil2,
-        "floor": put_wall,
-        "floor2": floor2,
-        "eff_high": eff_high,
-        "eff_low": eff_low,
-        "breakout": breakout,
-        "alert_line": zg,
-        "center": center_price,
-        "net_gex": float(df["net_gex"].sum()),
-        "vol_pc": vol_pc,
-        "oi_pc": oi_pc,
-        "tot_oi": int(tot_c_oi + tot_p_oi),
-        "tot_vol": int(tot_c_vol + tot_p_vol),
-        "near_df": near,
-        "holiday_fallback": hf,
+        c_grp = c_sub.groupby("strike", as_index=False).agg(c_oi=("openInterest", "sum"), c_vol=("volume", "sum"), c_iv=("c_iv", "mean")) if not c_sub.empty else pd.DataFrame(columns=["strike", "c_oi", "c_vol", "c_iv"])
+        p_grp = p_sub.groupby("strike", as_index=False).agg(p_oi=("openInterest", "sum"), p_vol=("volume", "sum"), p_iv=("p_iv", "mean")) if not p_sub.empty else pd.DataFrame(columns=["strike", "p_oi", "p_vol", "p_iv"])
+
+        df = pd.merge(c_grp, p_grp, on="strike", how="outer").fillna(0.0).sort_values("strike")
+        if df.empty:
+            return None
+
+        df["c_iv"] = np.where(df["c_iv"] > 0.05, df["c_iv"], fallback_iv)
+        df["p_iv"] = np.where(df["p_iv"] > 0.05, df["p_iv"], fallback_iv)
+
+        c_gam = bs_gamma(spot, df["strike"].values, T, r, df["c_iv"].values)
+        p_gam = bs_gamma(spot, df["strike"].values, T, r, df["p_iv"].values)
+        df["c_gex"] = c_gam * df["c_oi"].values * 100.0 * spot * spot * 0.01 / 1e6
+        df["p_gex"] = -p_gam * df["p_oi"].values * 100.0 * spot * spot * 0.01 / 1e6
+        df["net_gex"] = df["c_gex"] + df["p_gex"]
+
+        lo_m, hi_m = (0.62, 1.38) if wide else (0.75, 1.25)
+        near = df[(df["strike"] >= spot * lo_m) & (df["strike"] <= spot * hi_m)].copy()
+        if near.empty:
+            near = df.copy()
+
+        up = near[near["strike"] >= spot * 0.97]
+        dn = near[near["strike"] <= spot * 1.03]
+
+        if not up.empty and up["c_oi"].max() > 0:
+            ceil = float(up.loc[up["c_oi"].idxmax(), "strike"]) if wide or up["c_gex"].max() <= 0 else float(up.loc[up["c_gex"].idxmax(), "strike"])
+        else:
+            ceil = float(near.loc[near["c_oi"].idxmax(), "strike"]) if near["c_oi"].max() > 0 else spot
+
+        if not dn.empty and dn["p_oi"].max() > 0:
+            floor = float(dn.loc[dn["p_oi"].idxmax(), "strike"]) if wide or dn["p_gex"].min() >= 0 else float(dn.loc[dn["p_gex"].idxmin(), "strike"])
+        else:
+            floor = float(near.loc[near["p_oi"].idxmax(), "strike"]) if near["p_oi"].max() > 0 else spot
+
+        up2 = up[up["strike"] > ceil]
+        ceil2 = float(up2.loc[up2["c_oi"].idxmax(), "strike"]) if not up2.empty and up2["c_oi"].max() > 0 else None
+        dn2 = dn[dn["strike"] < floor]
+        floor2 = float(dn2.loc[dn2["p_oi"].idxmax(), "strike"]) if not dn2.empty and dn2["p_oi"].max() > 0 else None
+
+        # 하락 주의선 (Zero Gamma)
+        grid = np.linspace(spot * 0.72, spot * 1.28, 55)
+        s_col = grid[:, None]
+        k_row = near["strike"].values[None, :]
+        curve = np.sum(
+            bs_gamma(s_col, k_row, T, r, near["c_iv"].values[None, :]) * near["c_oi"].values[None, :]
+            - bs_gamma(s_col, k_row, T, r, near["p_iv"].values[None, :]) * near["p_oi"].values[None, :],
+            axis=1,
+        )
+        al, best_d = None, 1e9
+        for i in range(len(grid) - 1):
+            v1, v2 = curve[i], curve[i + 1]
+            if v1 == 0:
+                cand = float(grid[i])
+            elif v1 * v2 < 0:
+                cand = float(grid[i] + abs(v1) / (abs(v1) + abs(v2)) * (grid[i + 1] - grid[i]))
+            else:
+                continue
+            if abs(cand - spot) < best_d:
+                best_d, al = abs(cand - spot), cand
+
+        atm_rows = near.iloc[(near["strike"] - spot).abs().argsort()[:2]]
+        atm_iv = float(np.mean([atm_rows["c_iv"].mean(), atm_rows["p_iv"].mean()]))
+        if not math.isfinite(atm_iv) or atm_iv <= 0.05:
+            atm_iv = fallback_iv
+        em_dollar = spot * atm_iv * math.sqrt(T)
+        em_pct = (em_dollar / spot) * 100.0
+
+        k_arr, coi_arr, poi_arr = near["strike"].values, near["c_oi"].values, near["p_oi"].values
+        payouts = [float(np.sum(np.maximum(kt - k_arr, 0.0) * coi_arr) + np.sum(np.maximum(k_arr - kt, 0.0) * poi_arr)) for kt in k_arr]
+        center = float(k_arr[int(np.argmin(payouts))]) if payouts else spot
+
+        tot_c_vol, tot_p_vol = float(df["c_vol"].sum()), float(df["p_vol"].sum())
+        tot_c_oi, tot_p_oi = float(df["c_oi"].sum()), float(df["p_oi"].sum())
+
+        return {
+            "source": "실시간 옵션",
+            "expiry": expiry,
+            "dte": dte,
+            "atm_iv": atm_iv * 100.0,
+            "em_pct": em_pct,
+            "em_low": spot - em_dollar,
+            "em_high": spot + em_dollar,
+            "ceil": ceil,
+            "ceil2": ceil2,
+            "floor": floor,
+            "floor2": floor2,
+            "breakout": spot > ceil * 1.01,
+            "alert_line": al,
+            "center": center,
+            "net_gex": float(df["net_gex"].sum()),
+            "vol_pc": (tot_p_vol / tot_c_vol) if tot_c_vol > 0 else 0.0,
+            "oi_pc": (tot_p_oi / tot_c_oi) if tot_c_oi > 0 else 0.0,
+            "near_df": near,
+        }
+    except Exception:
+        return None
+
+
+def make_baseline_pair(symbol: str, live_price: dict | None):
+    b = BASELINE_CHANNELS[symbol]
+    spot = live_price["spot"] if live_price else b["spot"]
+    chg_pct = live_price["chg_pct"] if live_price else 0.0
+    hv20 = live_price["hv20"] if live_price else None
+
+    short_r = {
+        "source": "최근 기준값", "expiry": "단기(1–2주)", "dte": 7, "atm_iv": b["iv"],
+        "em_pct": b["em_s"], "em_low": spot * (1 - b["em_s"] / 100), "em_high": spot * (1 + b["em_s"] / 100),
+        "ceil": b["s_ce"], "ceil2": b["l_ce"], "floor": b["s_fl"], "floor2": b["l_fl"],
+        "breakout": spot > b["s_ce"] * 1.01, "alert_line": b["al"], "center": b["center"],
+        "net_gex": 1.0 if spot >= b["al"] else -1.0, "vol_pc": b["oi_pc"], "oi_pc": b["oi_pc"],
+        "near_df": pd.DataFrame(),
     }
+    long_r = {
+        "source": "최근 기준값", "expiry": "중장기(1–3개월)", "dte": 30, "atm_iv": b["iv"],
+        "em_pct": b["em_l"], "em_low": spot * (1 - b["em_l"] / 100), "em_high": spot * (1 + b["em_l"] / 100),
+        "ceil": b["l_ce"], "ceil2": None, "floor": b["l_fl"], "floor2": None,
+        "breakout": spot > b["l_ce"] * 1.01, "alert_line": b["al"], "center": b["center"],
+        "net_gex": 1.0 if spot >= b["al"] else -1.0, "vol_pc": b["oi_pc"], "oi_pc": b["oi_pc"],
+        "near_df": pd.DataFrame(),
+    }
+    return spot, chg_pct, hv20, short_r, long_r
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def analyze_term_structure(symbol: str, spot: float, expirations: tuple):
-    term_exps = select_expirations_by_targets(list(expirations), [3, 10, 20, 35, 55, 85], max_dte=120)
-    rows = []
-    for exp in term_exps:
-        try:
-            r = analyze_horizon(symbol, spot, exp, wide=False)
-            rows.append({
-                "만기일": exp,
-                "남은일(D)": r["dte"],
-                "예상 변동폭(%)": round(r["em_pct"], 1),
-                "예상 박스권($)": f"${r['em_low']:,.1f} – ${r['em_high']:,.1f}",
-                "바닥(지지)": round(r["floor"], 1),
-                "천장(저항)": round(r["ceil"], 1),
-                "변동성 IV(%)": round(r["atm_iv"], 1),
-                "거래 P/C": round(r["vol_pc"], 2),
-                "누적 P/C": round(r["oi_pc"], 2),
-                "심리": sentiment_label(r["oi_pc"]),
-            })
-        except Exception:
-            continue
-    return pd.DataFrame(rows)
+@st.cache_data(ttl=900, show_spinner=False)
+def run_live_9stock_option_scan(price_snapshot_key: str, price_map: dict):
+    """야후 차단을 피하기 위해 순차적으로 천천히 9종목 옵션 스캔 (15분 캐시)"""
+    results = {}
+    for sym in CORE_TICKERS:
+        p = price_map.get(sym)
+        meta = get_single_ticker_meta(sym, p)
+        if meta and meta["expirations"]:
+            s_exp, l_exp = pick_short_and_long_expiries(meta["expirations"])
+            sr = analyze_horizon(sym, meta["spot"], s_exp, wide=False)
+            lr = analyze_horizon(sym, meta["spot"], l_exp, wide=True) if l_exp != s_exp else sr
+            if sr and lr:
+                results[sym] = (meta["spot"], meta["chg_pct"], meta["hv20"], sr, lr)
+                time.sleep(0.2)
+                continue
+        results[sym] = make_baseline_pair(sym, p)
+    return results
 
 
-# ==================== 쉬운 한글 해석 함수 ====================
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_ticker_news(symbol: str, limit: int = 5) -> list[dict]:
+    try:
+        raw = yf.Ticker(symbol).news or []
+        out = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content") if isinstance(item.get("content"), dict) else item
+            title = content.get("title") or item.get("title")
+            if not title:
+                continue
+            prov = content.get("provider")
+            pub = prov.get("displayName") if isinstance(prov, dict) else (item.get("publisher") or "Yahoo Finance")
+            uobj = content.get("canonicalUrl") or content.get("clickThroughUrl")
+            link = uobj.get("url") if isinstance(uobj, dict) else (item.get("link") or "")
+            pdate = str(content.get("pubDate") or "")[:10]
+            out.append({"title": title, "publisher": pub, "link": link, "date": pdate})
+            if len(out) >= limit:
+                break
+        return out
+    except Exception:
+        return []
+
+
+# ==================== 쉬운 한글 해석 & 차트 ====================
 def status_label(spot: float, ceil: float, alert_line: float | None, net_gex: float):
     if alert_line is not None and spot < alert_line:
         return "🔴 흔들림 주의"
@@ -525,182 +514,57 @@ def vol_temp_label(atm_iv: float, hv20: float | None) -> str:
     return "⚖️ 보통"
 
 
-def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict, hv20: float | None) -> str:
+def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) -> str:
     parts = []
-    # 1) 단기 위치 설명
     s_cw_gap = (short_r["ceil"] - spot) / spot * 100.0
     if short_r["breakout"]:
         parts.append(
-            f"**{symbol}(${spot:,.2f})**은 기존 단기 저항(${short_r['ceil']:,.1f})을 이미 뚫고 올라간 상태입니다. "
-            f"단기 예상 상단은 **${short_r['em_high']:,.1f}**, 되밀릴 때 1차 지지 바닥은 **${short_r['ceil']:,.1f} → ${short_r['floor']:,.1f}**입니다."
+            f"**{symbol}(${spot:,.2f})**은 기존 단기 천장(${short_r['ceil']:,.1f})을 뚫고 올라간 상태입니다. "
+            f"단기 예상 상단은 **${short_r['em_high']:,.1f}**, 되밀릴 때 1차 바닥은 **${short_r['ceil']:,.1f} → ${short_r['floor']:,.1f}**입니다."
         )
     elif s_cw_gap <= 2.0:
         parts.append(
-            f"**{symbol}(${spot:,.2f})**은 단기 천장(**${short_r['ceil']:,.1f}**) 바로 아래({s_cw_gap:+.1f}%)에 바짝 붙어 있습니다. "
-            f"지금 추격 매수하기보다 분할 익절이나 돌파 확인이 유리한 자리입니다."
+            f"**{symbol}(${spot:,.2f})**은 단기 천장(**${short_r['ceil']:,.1f}**) 바로 아래({s_cw_gap:+.1f}%)에 붙어 있습니다. "
+            f"추격 매수보다 분할 익절이나 돌파 확인이 유리한 자리입니다."
         )
     else:
         parts.append(
-            f"**{symbol}(${spot:,.2f})**은 단기 박스권(**${short_r['floor']:,.1f} – ${short_r['ceil']:,.1f}**) 안에서 움직이고 있습니다. "
+            f"**{symbol}(${spot:,.2f})**은 단기 박스권(**${short_r['floor']:,.1f} – ${short_r['ceil']:,.1f}**) 안에 있습니다. "
             f"위쪽 단기 천장까지 **{s_cw_gap:+.1f}%** 여유가 있습니다."
         )
 
-    # 2) 주의선 & 중장기 바닥 설명
     al = short_r["alert_line"] or long_r["alert_line"]
     if al is not None:
         al_gap = (al - spot) / spot * 100.0
         if spot < al:
-            parts.append(f"⚠️ 현재가가 하락 주의선(**${al:,.1f}**) 아래에 있어 평소보다 위아래 흔들림이 크게 나올 수 있습니다.")
+            parts.append(f"⚠️ 현재가가 하락 주의선(**${al:,.1f}**) 아래라 평소보다 흔들림이 커질 수 있습니다.")
         else:
             parts.append(f"아래쪽 **${al:,.1f}({al_gap:+.1f}%)** 선이 깨지지 않으면 급락 위험은 제한적입니다.")
 
     parts.append(
-        f"1–3개월 **중장기 큰 바닥은 ${long_r['floor']:,.1f}**, **큰 천장은 ${long_r['ceil']:,.1f}**이며, "
-        f"중장기 큰손 심리는 **{sentiment_label(long_r['oi_pc'])}** 상태입니다."
+        f"중장기 큰 바닥은 **${long_r['floor']:,.1f}**, 큰 천장은 **${long_r['ceil']:,.1f}**({sentiment_label(long_r['oi_pc'])})입니다."
     )
     return " ".join(parts)
 
 
-def _scan_one_ticker(symbol: str):
-    meta = get_ticker_meta(symbol)
-    if not meta or not meta["expirations"]:
-        return {"symbol": symbol, "ok": False}
-
-    spot = meta["spot"]
-    hv20 = meta["hv20"]
-    s_exp, l_exp = pick_short_and_long_expiries(meta["expirations"])
-    try:
-        short_r = analyze_horizon(symbol, spot, s_exp, wide=False)
-        long_r = analyze_horizon(symbol, spot, l_exp, wide=True) if l_exp != s_exp else short_r
-    except Exception:
-        return {"symbol": symbol, "ok": False}
-
-    alert_line = short_r["alert_line"] or long_r["alert_line"]
-    alert_gap = ((alert_line - spot) / spot * 100.0) if alert_line is not None else None
-    st_badge = status_label(spot, short_r["ceil"], alert_line, short_r["net_gex"])
-
-    plan = TARGET_PLANS.get(symbol, {})
-    t1 = plan.get("t1")
-    t1_gap = ((t1 - spot) / spot * 100.0) if t1 else None
-
-    return {
-        "symbol": symbol,
-        "ok": True,
-        "spot": spot,
-        "chg_pct": meta["chg_pct"],
-        "hv20": hv20,
-        "status": st_badge,
-        "short": short_r,
-        "long": long_r,
-        "alert_line": alert_line,
-        "alert_gap": alert_gap,
-        "sentiment_short": sentiment_label(short_r["oi_pc"]),
-        "sentiment_long": sentiment_label(long_r["oi_pc"]),
-        "vol_temp": vol_temp_label(long_r["atm_iv"], hv20),
-        "t1": t1,
-        "t1_gap": t1_gap,
-    }
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def scan_core_tickers():
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        return list(ex.map(_scan_one_ticker, CORE_TICKERS))
-
-
-def get_calendar_rows():
-    today_kst = datetime.now(KST).date()
-    rows = []
-    for ev in EVENT_CALENDAR:
-        diff = (datetime.strptime(ev["date"], "%Y-%m-%d").date() - today_kst).days
-        dday = f"D-{diff}" if diff > 0 else ("🔥 오늘" if diff == 0 else f"종료({abs(diff)}일전)")
-        rows.append({**ev, "diff": diff, "dday": dday})
-    rows.sort(key=lambda x: x["date"])
-    return rows
-
-
-def build_easy_briefing(indices: list[dict], macros: list[dict], scan_rows: list[dict], cal_rows: list[dict]) -> str:
-    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
-    valid_idx = [x for x in indices if x.get("ok")]
-    t_date = valid_idx[0]["last_date"] if valid_idx else "최신 마감"
-    valid_scan = [r for r in scan_rows if r.get("ok")]
-    qqq = next((r for r in valid_scan if r["symbol"] == "QQQ"), None)
-    stocks = [r for r in valid_scan if r["symbol"] != "QQQ"]
-
-    lines = [
-        f"📌 [미국장 마감 쉬운 가격 지도 | {t_date} 마감 기준]",
-        "",
-        "1️⃣ 미국 시장 마감",
-    ]
-    for x in valid_idx:
-        lines.append(f" · {x['label']}: {x['val_str']} ({x['chg_pct']:+.2f}%)")
-
-    lines.append("")
-    lines.append("2️⃣ 시장 위험 신호등 (거시 4대 지표)")
-    for m in macros:
-        if m.get("ok"):
-            lines.append(f" · {m['status']} {m['label']}: {m['val_str']} ({m['chg_pct']:+.2f}%)")
-
-    if qqq:
-        al_s = f"${qqq['alert_line']:,.1f} ({qqq['alert_gap']:+.1f}%)" if qqq["alert_line"] else "없음"
-        lines.append("")
-        lines.append("3️⃣ 나스닥(QQQ) 핵심 구간")
-        lines.append(
-            f" · 상태: {qqq['status']} | 현재가 ${qqq['spot']:,.2f} ({qqq['chg_pct']:+.2f}%)"
-        )
-        lines.append(
-            f" · 단기(1–2주): 바닥 ${qqq['short']['floor']:,.1f} – 천장 ${qqq['short']['ceil']:,.1f} / 하락 주의선 {al_s}"
-        )
-        lines.append(
-            f" · 중장기(1–3개월): 큰 바닥 ${qqq['long']['floor']:,.1f} – 큰 천장 ${qqq['long']['ceil']:,.1f} ({qqq['sentiment_long']})"
-        )
-
-    lines.append("")
-    lines.append("4️⃣ 관심 종목별 단기 · 중장기 바닥 & 천장")
-    for r in stocks:
-        al_txt = f"주의선 ${r['alert_line']:,.1f}" if r["alert_line"] else "주의선 —"
-        lines.append(
-            f" · {r['symbol']} ${r['spot']:,.2f}({r['chg_pct']:+.1f}%) [{r['status']}] "
-            f"| 단기 ${r['short']['floor']:,.0f}–${r['short']['ceil']:,.0f} "
-            f"| 중장기 ${r['long']['floor']:,.0f}–${r['long']['ceil']:,.0f} ({al_txt})"
-        )
-
-    lines.append("")
-    lines.append("5️⃣ 곧 다가오는 주요 일정 (10일 이내)")
-    soon = [c for c in cal_rows if 0 <= c["diff"] <= 10]
-    if soon:
-        for c in soon:
-            lines.append(f" · [{c['dday']} · {c['date']}] {c['title']} ({c['tickers']})")
-    else:
-        lines.append(" · 10일 이내 큰 일정 없음")
-
-    lines.append("")
-    lines.append(f"(업데이트: {now_str} KST · 투자 판단 참고용)")
-    return "\n".join(lines)
-
-
 def build_dual_channel_chart(symbol: str, spot: float, short_r: dict, long_r: dict, show_plan: bool):
-    """단기(1~2주)와 중장기(1~3개월) 바닥·천장·박스권을 위아래 두 줄로 시각화"""
     fig = go.Figure()
+    if math.isfinite(short_r["em_low"]) and math.isfinite(short_r["em_high"]):
+        fig.add_shape(
+            type="rect", x0=short_r["em_low"], x1=short_r["em_high"], y0=0.78, y1=1.22,
+            fillcolor="rgba(56, 189, 248, 0.25)", line=dict(color="rgba(56, 189, 248, 0.7)", width=1),
+        )
+    if math.isfinite(long_r["em_low"]) and math.isfinite(long_r["em_high"]):
+        fig.add_shape(
+            type="rect", x0=long_r["em_low"], x1=long_r["em_high"], y0=-0.22, y1=0.22,
+            fillcolor="rgba(168, 85, 247, 0.25)", line=dict(color="rgba(168, 85, 247, 0.7)", width=1),
+        )
 
-    # 배경 박스권 음영 (정상 주행 범위)
-    fig.add_shape(
-        type="rect", x0=short_r["em_low"], x1=short_r["em_high"], y0=0.78, y1=1.22,
-        fillcolor="rgba(56, 189, 248, 0.25)", line=dict(color="rgba(56, 189, 248, 0.7)", width=1),
-    )
-    fig.add_shape(
-        type="rect", x0=long_r["em_low"], x1=long_r["em_high"], y0=-0.22, y1=0.22,
-        fillcolor="rgba(168, 85, 247, 0.25)", line=dict(color="rgba(168, 85, 247, 0.7)", width=1),
-    )
-
-    # 현재가 수직 기준선
     fig.add_vline(x=spot, line_dash="dash", line_color="#f8fafc", line_width=2)
 
     pts = [
-        # 단기 (y=1)
         (short_r["floor"], 1.0, f"단기바닥<br>${short_r['floor']:,.1f}", "#22c55e", "diamond", "bottom center"),
         (short_r["ceil"], 1.0, f"단기천장<br>${short_r['ceil']:,.1f}", "#ef4444", "diamond", "top center"),
-        # 중장기 (y=0)
         (long_r["floor"], 0.0, f"큰바닥<br>${long_r['floor']:,.1f}", "#16a34a", "diamond", "bottom center"),
         (long_r["center"], 0.0, f"중심가<br>${long_r['center']:,.1f}", "#c084fc", "circle-open", "bottom center"),
         (long_r["ceil"], 0.0, f"큰천장<br>${long_r['ceil']:,.1f}", "#dc2626", "diamond", "top center"),
@@ -714,6 +578,8 @@ def build_dual_channel_chart(symbol: str, spot: float, short_r: dict, long_r: di
             pts.append((TARGET_PLANS[symbol]["t2"], 0.0, f"2차목표<br>${TARGET_PLANS[symbol]['t2']:,.1f}", "#06b6d4", "star", "top center"))
 
     for x, y, txt, col, sym, pos in pts:
+        if x is None or not math.isfinite(x):
+            continue
         fig.add_trace(go.Scatter(
             x=[x], y=[y], mode="markers+text",
             marker=dict(size=13, color=col, symbol=sym, line=dict(width=1.5, color="#0f172a")),
@@ -722,7 +588,6 @@ def build_dual_channel_chart(symbol: str, spot: float, short_r: dict, long_r: di
             showlegend=False,
         ))
 
-    # 현재가 점 표시
     fig.add_trace(go.Scatter(
         x=[spot, spot], y=[1.0, 0.0], mode="markers",
         marker=dict(size=11, color="#f8fafc", line=dict(width=2, color="#0f172a")),
@@ -732,14 +597,11 @@ def build_dual_channel_chart(symbol: str, spot: float, short_r: dict, long_r: di
 
     fig.update_layout(
         title=f"{symbol} 단기(파랑) vs 중장기(보라) 가격 지도 — 현재가 ${spot:,.2f}",
-        height=310,
-        margin=dict(l=10, r=10, t=48, b=20),
+        height=310, margin=dict(l=10, r=10, t=48, b=20),
         yaxis=dict(
-            tickmode="array",
-            tickvals=[0.0, 1.0],
+            tickmode="array", tickvals=[0.0, 1.0],
             ticktext=[f"중장기<br>({long_r['dte']}일)", f"단기<br>({short_r['dte']}일)"],
-            range=[-0.65, 1.65],
-            showgrid=False,
+            range=[-0.65, 1.65], showgrid=False,
         ),
         xaxis=dict(title="가격 ($)"),
         template="plotly_dark",
@@ -747,268 +609,356 @@ def build_dual_channel_chart(symbol: str, spot: float, short_r: dict, long_r: di
     return fig
 
 
-# ==================== 메인 앱 UI ====================
+def get_calendar_rows():
+    today_kst = datetime.now(KST).date()
+    rows = []
+    for ev in EVENT_CALENDAR:
+        diff = (datetime.strptime(ev["date"], "%Y-%m-%d").date() - today_kst).days
+        dday = f"D-{diff}" if diff > 0 else ("🔥 오늘" if diff == 0 else f"종료({abs(diff)}일전)")
+        rows.append({**ev, "diff": diff, "dday": dday})
+    rows.sort(key=lambda x: x["date"])
+    return rows
+
+
+def build_easy_briefing(indices: list[dict], macros: list[dict], core_data: dict, cal_rows: list[dict]) -> str:
+    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+    valid_idx = [x for x in indices if x.get("ok")]
+    t_date = valid_idx[0]["last_date"] if valid_idx else "최신 마감"
+
+    lines = [f"📌 [미국장 마감 쉬운 가격 지도 | {t_date} 마감 기준]", "", "1️⃣ 미국 시장 마감"]
+    for x in valid_idx:
+        lines.append(f" · {x['label']}: {x['val_str']} ({x['chg_pct']:+.2f}%)")
+
+    lines.extend(["", "2️⃣ 시장 위험 신호등 (거시 4대 지표)"])
+    for m in macros:
+        if m.get("ok"):
+            lines.append(f" · {m['status']} {m['label']}: {m['val_str']} ({m['chg_pct']:+.2f}%)")
+
+    if "QQQ" in core_data:
+        q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
+        al = q_s["alert_line"] or q_l["alert_line"]
+        al_s = f"${al:,.1f} ({(al-q_spot)/q_spot*100:+.1f}%)" if al else "없음"
+        q_st = status_label(q_spot, q_s["ceil"], al, q_s["net_gex"])
+        lines.extend([
+            "", "3️⃣ 나스닥(QQQ) 핵심 구간",
+            f" · 상태: {q_st} | 현재가 ${q_spot:,.2f} ({q_chg:+.2f}%)",
+            f" · 단기(1–2주): 바닥 ${q_s['floor']:,.1f} – 천장 ${q_s['ceil']:,.1f} / 주의선 {al_s}",
+            f" · 중장기(1–3개월): 큰 바닥 ${q_l['floor']:,.1f} – 큰 천장 ${q_l['ceil']:,.1f} ({sentiment_label(q_l['oi_pc'])})",
+        ])
+
+    lines.extend(["", "4️⃣ 관심 종목별 단기 · 중장기 바닥 & 천장"])
+    for sym in CORE_TICKERS:
+        if sym == "QQQ" or sym not in core_data:
+            continue
+        sp, cg, _, sr, lr = core_data[sym]
+        al = sr["alert_line"] or lr["alert_line"]
+        st_b = status_label(sp, sr["ceil"], al, sr["net_gex"])
+        al_txt = f"주의선 ${al:,.1f}" if al else "주의선 —"
+        lines.append(
+            f" · {sym} ${sp:,.2f}({cg:+.1f}%) [{st_b}] "
+            f"| 단기 ${sr['floor']:,.0f}–${sr['ceil']:,.0f} "
+            f"| 중장기 ${lr['floor']:,.0f}–${lr['ceil']:,.0f} ({al_txt})"
+        )
+
+    lines.extend(["", "5️⃣ 곧 다가오는 주요 일정 (10일 이내)"])
+    soon = [c for c in cal_rows if 0 <= c["diff"] <= 10]
+    if soon:
+        for c in soon:
+            lines.append(f" · [{c['dday']} · {c['date']}] {c['title']} ({c['tickers']})")
+    else:
+        lines.append(" · 10일 이내 등록된 큰 일정 없음")
+
+    lines.extend(["", f"(업데이트: {now_str} KST · 투자 판단 참고용)"])
+    return "\n".join(lines)
+
+
+# ==================== 세션 초기화 & 상단 공통 바 ====================
+if "active_ticker" not in st.session_state:
+    st.session_state.active_ticker = "NVDA"
+if "ticker_input" not in st.session_state:
+    st.session_state.ticker_input = "NVDA"
+if "live_scan_done" not in st.session_state:
+    st.session_state.live_scan_done = False
+
+
+def _pick_ticker(sym: str):
+    clean = sym.strip().upper()
+    if clean:
+        st.session_state.active_ticker = clean
+        st.session_state.ticker_input = clean
+
+
 h1, h2 = st.columns([4, 1])
 h1.title("🗺️ 미국주식 쉬운 가격 지도")
 if h2.button("🔄 새로고침", use_container_width=True):
     st.cache_data.clear()
+    st.session_state.live_scan_done = False
     st.rerun()
-st.caption("옵션 시장의 큰손 자금으로 보는 단기(1–2주) · 중장기(1–3개월) 바닥 · 천장 · 박스권")
 
-# 1. 거시 4대 위험 신호등
-macro_data = fetch_macro_alerts()
-danger_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 2)
-warn_cnt = sum(1 for m in macro_data if m.get("ok") and m["level"] == 1)
-
-m_cols = st.columns(4)
-for idx, m in enumerate(macro_data):
-    if m.get("ok"):
-        m_cols[idx].metric(f"{m['status'][:2]} {m['label']}", m["val_str"], f"{m['chg_pct']:+.1f}%", delta_color="inverse")
-    else:
-        m_cols[idx].metric(m["label"], "—", "확인불가")
-
-# 2. 9종목 통합 스캔 + 나스닥(QQQ) 마스터 신호등
-with st.spinner("시장 신호등과 9개 종목 단기·중장기 가격 지도 불러오는 중..."):
-    scan_results = scan_core_tickers()
-
-qqq = next((r for r in scan_results if r["symbol"] == "QQQ" and r.get("ok")), None)
-if qqq:
-    al_txt = f"${qqq['alert_line']:,.1f} ({qqq['alert_gap']:+.1f}%)" if qqq["alert_line"] else "—"
-    msg = (
-        f"**나스닥(QQQ) 시장 신호등: {qqq['status']}** | 현재가 **${qqq['spot']:,.2f}** ({qqq['chg_pct']:+.2f}%)  \n"
-        f"단기 박스권 **${qqq['short']['floor']:,.0f} – ${qqq['short']['ceil']:,.0f}** · "
-        f"중장기 **${qqq['long']['floor']:,.0f} – ${qqq['long']['ceil']:,.0f}** · "
-        f"하락 주의선 **{al_txt}**"
-    )
-    if qqq["status"].startswith("🔴"):
-        st.error("🚨 " + msg)
-    elif qqq["status"].startswith("🟠"):
-        st.warning(msg)
-    else:
-        st.success(msg)
+# 상단 메뉴 (선택한 메뉴만 단독 실행 — 다른 탭이 절대 막히지 않음!)
+menu = st.radio(
+    "메뉴 선택",
+    ["🗺️ 9종목 한눈에", "🔍 종목 검색 · 가격지도", "📰 쉬운 마감 브리핑", "📅 주요 일정"],
+    horizontal=True,
+    label_visibility="collapsed",
+)
 
 cal_rows = get_calendar_rows()
-tab1, tab2, tab3, tab4 = st.tabs(["🗺️ 9종목 한눈에", "🔍 종목 검색 · 가격지도", "📰 쉬운 마감 브리핑", "📅 주요 일정"])
 
-# ==================== TAB 1: 9종목 한눈에 ====================
-with tab1:
-    valid_rows = [r for r in scan_results if r.get("ok")]
-    c_warn = sum(1 for r in valid_rows if r["status"].startswith("🔴"))
-    c_top = sum(1 for r in valid_rows if r["status"].startswith("🟠") or r["status"].startswith("🚀"))
-    c_safe = sum(1 for r in valid_rows if r["status"].startswith("🟢"))
+# '📅 주요 일정'은 야후 통신 없이 0.1초 만에 바로 열림
+if menu != "📅 주요 일정":
+    price_map = fetch_all_market_prices()
+    macro_data = parse_macro_from_batch(price_map)
 
-    k1, k2, k3 = st.columns(3)
-    k1.metric("🟢 안정 박스권", f"{c_safe}종목", "무난한 구간")
-    k2.metric("🟠 천장근처·돌파", f"{c_top}종목", "추격 주의 구간")
-    k3.metric("🔴 흔들림 주의", f"{c_warn}종목", "주의선 이탈")
+    m_cols = st.columns(4)
+    for idx, m in enumerate(macro_data):
+        if m.get("ok"):
+            m_cols[idx].metric(f"{m['status'][:2]} {m['label']}", m["val_str"], f"{m['chg_pct']:+.1f}%", delta_color="inverse")
+        else:
+            m_cols[idx].metric(m["label"], "—", "대기")
 
-    rows_ui = []
-    for r in valid_rows:
-        al_str = f"${r['alert_line']:,.1f} ({r['alert_gap']:+.1f}%)" if r["alert_line"] is not None else "—"
-        s_ceil_str = f"${r['short']['ceil']:,.1f}*" if r["short"]["breakout"] else f"${r['short']['ceil']:,.1f}"
+    # 9종목 데이터 구성 (기본: 실시간 주가 + 최근 기준 채널 / 버튼 클릭 시 실시간 옵션 스캔)
+    if st.session_state.live_scan_done:
+        snap_key = datetime.now(KST).strftime("%Y-%m-%d-%H")
+        core_data = run_live_9stock_option_scan(snap_key, price_map)
+    else:
+        core_data = {sym: make_baseline_pair(sym, price_map.get(sym)) for sym in CORE_TICKERS}
+
+    # 나스닥(QQQ) 마스터 신호등
+    q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
+    q_al = q_s["alert_line"] or q_l["alert_line"]
+    q_al_str = f"${q_al:,.1f} ({(q_al-q_spot)/q_spot*100:+.1f}%)" if q_al else "—"
+    q_st = status_label(q_spot, q_s["ceil"], q_al, q_s["net_gex"])
+    q_msg = (
+        f"**나스닥(QQQ) 시장 신호등: {q_st}** | 현재가 **${q_spot:,.2f}** ({q_chg:+.2f}%)  \n"
+        f"단기 **${q_s['floor']:,.0f} – ${q_s['ceil']:,.0f}** · "
+        f"중장기 **${q_l['floor']:,.0f} – ${q_l['ceil']:,.0f}** · "
+        f"하락 주의선 **{q_al_str}**"
+    )
+    if q_st.startswith("🔴"):
+        st.error("🚨 " + q_msg)
+    elif q_st.startswith("🟠"):
+        st.warning(q_msg)
+    else:
+        st.success(q_msg)
+
+
+# ==================== MENU 1: 9종목 한눈에 ====================
+if menu == "🗺️ 9종목 한눈에":
+    c_btn, c_info = st.columns([2, 3])
+    if c_btn.button("🔄 9종목 옵션 실시간 스캔", use_container_width=True, type="primary"):
+        with st.spinner("야후 파이낸스에서 9종목 최신 옵션 채널 순차 스캔 중 (약 8초)..."):
+            st.session_state.live_scan_done = True
+            snap_key = datetime.now(KST).strftime("%Y-%m-%d-%H")
+            core_data = run_live_9stock_option_scan(snap_key, price_map)
+        st.rerun()
+
+    src_label = "✅ 최신 옵션 실시간 스캔 완료 (15분 캐시)" if st.session_state.live_scan_done else "⚡ 빠른 보기 모드 (실시간 주가 + 최근 옵션 채널 · 최신 옵션 갱신은 좌측 버튼)"
+    c_info.caption(src_label)
+
+    rows_ui, buf_rows = [], []
+    for sym in CORE_TICKERS:
+        sp, cg, _, sr, lr = core_data[sym]
+        al = sr["alert_line"] or lr["alert_line"]
+        al_gap = ((al - sp) / sp * 100.0) if al else None
+        st_b = status_label(sp, sr["ceil"], al, sr["net_gex"])
+        s_ce = f"${sr['ceil']:,.1f}*" if sr["breakout"] else f"${sr['ceil']:,.1f}"
         rows_ui.append({
-            "종목": r["symbol"],
-            "현재 상태": r["status"],
-            "현재가($)": round(r["spot"], 2),
-            "등락": f"{r['chg_pct']:+.1f}%",
-            "단기 바닥–천장 (1–2주)": f"${r['short']['floor']:,.1f} – {s_ceil_str}",
-            "중장기 바닥–천장 (1–3개월)": f"${r['long']['floor']:,.1f} – ${r['long']['ceil']:,.1f}",
-            "깨지면 주의 (경보선)": al_str,
-            "큰손 심리": r["sentiment_long"],
+            "종목": sym,
+            "현재 상태": st_b,
+            "현재가($)": round(sp, 2),
+            "등락": f"{cg:+.1f}%",
+            "단기 바닥–천장 (1–2주)": f"${sr['floor']:,.1f} – {s_ce}",
+            "중장기 바닥–천장 (1–3개월)": f"${lr['floor']:,.1f} – ${lr['ceil']:,.1f}",
+            "깨지면 주의": f"${al:,.1f} ({al_gap:+.1f}%)" if al is not None else "—",
+            "큰손 심리": sentiment_label(lr["oi_pc"]),
         })
+        if al_gap is not None:
+            buf_rows.append({"symbol": sym, "gap": al_gap})
 
-    if rows_ui:
-        st.dataframe(pd.DataFrame(rows_ui), use_container_width=True, hide_index=True)
-        st.caption("※ 천장 옆 `*` 표시는 이미 기존 저항을 뚫고 올라간 신고가·돌파 구간입니다. `🔍 종목 검색` 탭에서 상세 가격 지도를 보세요.")
+    st.dataframe(pd.DataFrame(rows_ui), use_container_width=True, hide_index=True)
 
-        # 한눈에 보는 안전거리 (하락 주의선까지 남은 여유 %)
-        buf_rows = [r for r in valid_rows if r["alert_gap"] is not None]
-        if buf_rows:
-            bdf = pd.DataFrame(buf_rows).sort_values("alert_gap", ascending=False)
-            b_cols = ["#ef4444" if g > 0 else ("#f59e0b" if g > -6.0 else "#22c55e") for g in bdf["alert_gap"]]
-            fig_b = go.Figure(go.Bar(
-                x=bdf["symbol"], y=bdf["alert_gap"], marker_color=b_cols,
-                text=[f"{g:+.1f}%" for g in bdf["alert_gap"]], textposition="outside",
-            ))
-            fig_b.add_hline(y=0, line_color="#f8fafc", line_width=1.5)
-            fig_b.add_hline(y=-5.0, line_dash="dot", line_color="#f59e0b", annotation_text="주의선 -5%")
-            fig_b.update_layout(
-                title="하락 주의선까지 남은 안전거리 (%) — 아래로 길수록 안전 쿠션이 두꺼움",
-                height=280, margin=dict(l=12, r=12, t=45, b=20),
-                yaxis_title="주의선까지 거리 (%)", template="plotly_dark",
-            )
-            st.plotly_chart(fig_b, use_container_width=True)
+    if buf_rows:
+        bdf = pd.DataFrame(buf_rows).sort_values("gap", ascending=False)
+        b_cols = ["#ef4444" if g > 0 else ("#f59e0b" if g > -6.0 else "#22c55e") for g in bdf["gap"]]
+        fig_b = go.Figure(go.Bar(
+            x=bdf["symbol"], y=bdf["gap"], marker_color=b_cols,
+            text=[f"{g:+.1f}%" for g in bdf["gap"]], textposition="outside",
+        ))
+        fig_b.add_hline(y=0, line_color="#f8fafc", line_width=1.5)
+        fig_b.add_hline(y=-5.0, line_dash="dot", line_color="#f59e0b", annotation_text="주의선 -5%")
+        fig_b.update_layout(
+            title="하락 주의선까지 남은 안전거리 (%) — 아래로 길수록 안전 쿠션이 두꺼움",
+            height=280, margin=dict(l=12, r=12, t=45, b=20),
+            yaxis_title="주의선까지 거리 (%)", template="plotly_dark",
+        )
+        st.plotly_chart(fig_b, use_container_width=True)
 
-# ==================== TAB 2: 종목 검색 · 쉬운 가격 지도 ====================
-with tab2:
-    if "selected_ticker" not in st.session_state:
-        st.session_state.selected_ticker = "NVDA"
 
+# ==================== MENU 2: 종목 검색 · 쉬운 가격 지도 ====================
+elif menu == "🔍 종목 검색 · 가격지도":
     b_cols = st.columns(5)
     for idx, t in enumerate(CORE_TICKERS):
-        if b_cols[idx % 5].button(
-            t, key=f"tk_{t}", use_container_width=True,
-            type="primary" if st.session_state.selected_ticker == t else "secondary",
-        ):
-            st.session_state.selected_ticker = t
+        b_cols[idx % 5].button(
+            t, key=f"quick_{t}", use_container_width=True,
+            type="primary" if st.session_state.active_ticker == t else "secondary",
+            on_click=_pick_ticker, args=(t,),
+        )
 
-    sc1, sc2 = st.columns([3, 1])
-    typed = sc1.text_input(
-        "미국 티커 검색", value=st.session_state.selected_ticker,
-        label_visibility="collapsed", placeholder="미국 주식 티커 입력 (예: TSLA, AAPL, AVGO, SPY)",
-    ).strip().upper()
-    if sc2.button("🔍 검색", use_container_width=True) and typed:
-        st.session_state.selected_ticker = typed
+    with st.form("ticker_search_form", clear_on_submit=False):
+        sc1, sc2 = st.columns([3, 1])
+        typed = sc1.text_input(
+            "미국 티커 검색", key="ticker_input", label_visibility="collapsed",
+            placeholder="아무 미국 주식 티커 입력 (예: TSLA, AAPL, AVGO, SPY)",
+        )
+        submitted = sc2.form_submit_button("🔍 검색", use_container_width=True)
+        if submitted and typed.strip():
+            st.session_state.active_ticker = typed.strip().upper()
 
-    ticker = typed if typed else st.session_state.selected_ticker
+    ticker = st.session_state.active_ticker
 
-    with st.spinner(f"{ticker} 단기·중장기 가격 지도 계산 중..."):
-        meta = get_ticker_meta(ticker)
+    with st.spinner(f"{ticker} 주가 및 단기·중장기 옵션 가격 지도 불러오는 중..."):
+        meta = get_single_ticker_meta(ticker, price_map.get(ticker))
 
-    if not meta:
-        st.error(f"'{ticker}' 종목을 찾을 수 없습니다. 미국 상장 티커(예: NVDA, TSLA, SPY)로 입력해 주세요.")
-        st.stop()
+    short_r, long_r = None, None
+    spot, chg_pct, hv20, expirations = None, 0.0, None, []
 
-    spot, chg_pct, hv20, expirations = meta["spot"], meta["chg_pct"], meta["hv20"], meta["expirations"]
-    if not expirations:
-        st.warning(f"{ticker}은(는) 옵션 데이터가 없어 가격 지도를 그릴 수 없습니다.")
-        st.stop()
+    if meta:
+        spot, chg_pct, hv20, expirations = meta["spot"], meta["chg_pct"], meta["hv20"], meta["expirations"]
+        if expirations:
+            s_exp, l_exp = pick_short_and_long_expiries(expirations)
+            short_r = analyze_horizon(ticker, spot, s_exp, wide=False)
+            long_r = analyze_horizon(ticker, spot, l_exp, wide=True) if l_exp != s_exp else short_r
 
-    s_exp, l_exp = pick_short_and_long_expiries(expirations)
-    short_r = analyze_horizon(ticker, spot, s_exp, wide=False)
-    long_r = analyze_horizon(ticker, spot, l_exp, wide=True) if l_exp != s_exp else short_r
+    # 야후 일시 차단 시 핵심 9종목은 내장 기준값으로 안전 대체
+    if (short_r is None or long_r is None) and ticker in BASELINE_CHANNELS:
+        spot, chg_pct, hv20, short_r, long_r = make_baseline_pair(ticker, price_map.get(ticker))
+        st.info("⚠️ 야후 파이낸스 옵션 서버가 일시 지연 중이라, 최근 검증 기준값 + 현재가로 표시했습니다. 잠시 후 새로고침해 주세요.")
 
-    alert_line = short_r["alert_line"] or long_r["alert_line"]
-    st_badge = status_label(spot, short_r["ceil"], alert_line, short_r["net_gex"])
-
-    # 상단 핵심 헤더 + 옵션 토글
-    top_a, top_b, top_c = st.columns(3)
-    top_a.metric(f"{ticker} 현재가", f"${spot:,.2f}", f"{chg_pct:+.2f}%")
-    top_b.metric("현재 위치 상태", st_badge, vol_temp_label(long_r["atm_iv"], hv20))
-    top_c.metric("큰손 시장 심리", sentiment_label(long_r["oi_pc"]), f"중장기 기준 ({l_exp})")
-
-    # 3초 자동 쉬운 해설 박스
-    plain_msg = make_plain_comment(ticker, spot, short_r, long_r, hv20)
-    if st_badge.startswith("🔴"):
-        st.error("💡 **3초 요약:** " + plain_msg)
-    elif st_badge.startswith("🟠") or st_badge.startswith("🚀"):
-        st.warning("💡 **3초 요약:** " + plain_msg)
+    if spot is None:
+        st.error(f"'{ticker}' 주가 데이터를 불러오지 못했습니다. 미국 상장 티커(예: TSLA, NVDA, SPY)인지 확인하거나 잠시 후 다시 검색해 주세요.")
+    elif short_r is None or long_r is None:
+        st.metric(f"{ticker} 현재가", f"${spot:,.2f}", f"{chg_pct:+.2f}%")
+        st.warning(f"'{ticker}'은(는) 현재 야후 파이낸스 옵션 체인이 조회되지 않습니다. (옵션 미상장 종목이거나 야후 일시 제한)")
     else:
-        st.success("💡 **3초 요약:** " + plain_msg)
+        alert_line = short_r["alert_line"] or long_r["alert_line"]
+        st_badge = status_label(spot, short_r["ceil"], alert_line, short_r["net_gex"])
 
-    # 단기 vs 중장기 핵심 가격 카드 (초보자용 핵심!)
-    col_s, col_l = st.columns(2)
-    with col_s:
-        st.markdown(f"#### ⚡ 단기 가격표 *(기준: {short_r['expiry']} · {short_r['dte']}일)*")
-        s_cw_gap = (short_r["ceil"] - spot) / spot * 100.0
-        s_pw_gap = (short_r["floor"] - spot) / spot * 100.0
-        st.markdown(
-            f"- **🔴 상단 천장 (1차 저항):** `${short_r['ceil']:,.1f}` ({s_cw_gap:+.1f}%)"
-            + (f" → 돌파 시 `${short_r['ceil2']:,.1f}`" if short_r["ceil2"] else "")
-            + f"\n- **📦 단기 예상 박스권:** `${short_r['em_low']:,.1f} – ${short_r['em_high']:,.1f}` (±{short_r['em_pct']:.1f}%)"
-            + (f"\n- **⚠️ 하락 주의선:** `${short_r['alert_line']:,.1f}` ({(short_r['alert_line']-spot)/spot*100:+.1f}%)" if short_r["alert_line"] else "\n- **⚠️ 하락 주의선:** 박스권 안정")
-            + f"\n- **🟢 하단 바닥 (1차 지지):** `${short_r['floor']:,.1f}` ({s_pw_gap:+.1f}%)"
-            + (f" → 2차 `${short_r['floor2']:,.1f}`" if short_r["floor2"] else "")
-            + f"\n- **단기 심리:** {sentiment_label(short_r['oi_pc'])}"
-        )
+        top_a, top_b, top_c = st.columns(3)
+        top_a.metric(f"{ticker} 현재가", f"${spot:,.2f}", f"{chg_pct:+.2f}%")
+        top_b.metric("현재 위치 상태", st_badge, vol_temp_label(long_r["atm_iv"], hv20))
+        top_c.metric("큰손 시장 심리", sentiment_label(long_r["oi_pc"]), f"{long_r['source']}")
 
-    with col_l:
-        st.markdown(f"#### 🏔️ 중장기 가격표 *(기준: {long_r['expiry']} · {long_r['dte']}일)*")
-        l_cw_gap = (long_r["ceil"] - spot) / spot * 100.0
-        l_pw_gap = (long_r["floor"] - spot) / spot * 100.0
-        st.markdown(
-            f"- **🔴 큰 천장 (강한 저항):** `${long_r['ceil']:,.1f}` ({l_cw_gap:+.1f}%)"
-            + (f" → 2차 `${long_r['ceil2']:,.1f}`" if long_r["ceil2"] else "")
-            + f"\n- **📦 중장기 예상 박스권:** `${long_r['em_low']:,.1f} – ${long_r['em_high']:,.1f}` (±{long_r['em_pct']:.1f}%)"
-            + f"\n- **🟣 세력 중심가 (자석):** `${long_r['center']:,.1f}` ({(long_r['center']-spot)/spot*100:+.1f}%)"
-            + f"\n- **🟢 큰 바닥 (강한 지지):** `${long_r['floor']:,.1f}` ({l_pw_gap:+.1f}%)"
-            + (f" → 최후 `${long_r['floor2']:,.1f}`" if long_r["floor2"] else "")
-            + f"\n- **중장기 심리:** {sentiment_label(long_r['oi_pc'])}"
-        )
+        plain_msg = make_plain_comment(ticker, spot, short_r, long_r)
+        if st_badge.startswith("🔴"):
+            st.error("💡 **3초 요약:** " + plain_msg)
+        elif st_badge.startswith("🟠") or st_badge.startswith("🚀"):
+            st.warning("💡 **3초 요약:** " + plain_msg)
+        else:
+            st.success("💡 **3초 요약:** " + plain_msg)
 
-    # 개인 매도계획 / 전문가 차트 토글 (지인 공유 시 깔끔하게 숨김)
-    opt_c1, opt_c2 = st.columns(2)
-    show_plan = opt_c1.checkbox("🎯 내 목표 매도가 표시 (개인용)", value=False)
-    show_pro = opt_c2.checkbox("🔧 전문가 상세 차트 보기 (옵션 벽·IV)", value=False)
-
-    if show_plan and ticker in TARGET_PLANS:
-        plan = TARGET_PLANS[ticker]
-        t1_txt = f"1차 ${plan['t1']} ({plan['q1']}주)" if plan["t1"] else "1차 없음"
-        t2_txt = f"2차 ${plan['t2']} ({plan['q2']}주)" if plan["t2"] else "2차 없음"
-        st.info(f"🎯 **내 분할 매도 계획 ({ticker}):** {t1_txt} · {t2_txt} | 메모: {plan['note']}")
-
-    # 핵심 시각화: 단기 vs 중장기 이중 가격 지도
-    st.plotly_chart(build_dual_channel_chart(ticker, spot, short_r, long_r, show_plan), use_container_width=True)
-
-    # 기간별 예상 박스권 요약표 (초보자도 기간별 범위 한눈에 확인)
-    term_df = analyze_term_structure(ticker, spot, tuple(expirations))
-    if not term_df.empty:
-        st.markdown("##### 📆 기간별 예상 박스권 · 바닥 · 천장 한눈에 보기")
-        easy_term = term_df[["만기일", "남은일(D)", "예상 박스권($)", "바닥(지지)", "천장(저항)", "심리"]]
-        st.dataframe(easy_term, use_container_width=True, hide_index=True)
-
-    # 전문가 상세 보기 (체크박스 켤 때만 표시)
-    if show_pro:
-        st.divider()
-        st.subheader("🔧 전문가 상세 분석 (매물대 · 감마 · 변동성)")
-        pro_exp = st.selectbox("상세 차트 만기 선택", expirations, index=expirations.index(l_exp) if l_exp in expirations else 0)
-        pro_r = analyze_horizon(ticker, spot, pro_exp, wide=False)
-        vdf = pro_r["near_df"]
-        vdf = vdf[(vdf["strike"] >= spot * 0.80) & (vdf["strike"] <= spot * 1.20)]
-
-        fig_oi = go.Figure()
-        fig_oi.add_trace(go.Bar(x=vdf["strike"], y=vdf["c_oi"], name="위쪽 저항 매물(콜)", marker_color="#ef4444"))
-        fig_oi.add_trace(go.Bar(x=vdf["strike"], y=-vdf["p_oi"], name="아래쪽 지지 매물(풋)", marker_color="#22c55e"))
-        fig_oi.add_vline(x=spot, line_dash="dash", line_color="#f8fafc", annotation_text=f"현재가 ${spot:.1f}")
-        fig_oi.update_layout(
-            title=f"{ticker} ({pro_exp}) 가격대별 저항(위) · 지지(아래) 매물 벽",
-            barmode="relative", height=300, margin=dict(l=12, r=12, t=42, b=20),
-            xaxis_title="가격 ($)", yaxis_title="계약 수", legend=dict(orientation="h", y=1.1),
-            template="plotly_dark",
-        )
-        st.plotly_chart(fig_oi, use_container_width=True)
-
-        if not term_df.empty and len(term_df) >= 2:
-            fig_iv = go.Figure(go.Scatter(
-                x=term_df["만기일"], y=term_df["변동성 IV(%)"],
-                mode="lines+markers+text", text=[f"{v:.1f}%" for v in term_df["변동성 IV(%)"]],
-                textposition="top center", line=dict(color="#38bdf8", width=3),
-            ))
-            if hv20 is not None:
-                fig_iv.add_hline(y=hv20, line_dash="dash", line_color="#f59e0b", annotation_text=f"최근 20일 실제 변동성({hv20:.1f}%)")
-            fig_iv.update_layout(
-                title=f"{ticker} 기간별 예상 변동성 (급등 구간 = 실적·대형 이벤트)",
-                height=260, margin=dict(l=12, r=12, t=42, b=20), template="plotly_dark",
+        col_s, col_l = st.columns(2)
+        with col_s:
+            st.markdown(f"#### ⚡ 단기 가격표 *({short_r['expiry']})*")
+            s_cw_gap = (short_r["ceil"] - spot) / spot * 100.0
+            s_pw_gap = (short_r["floor"] - spot) / spot * 100.0
+            st.markdown(
+                f"- **🔴 상단 천장 (1차 저항):** `${short_r['ceil']:,.1f}` ({s_cw_gap:+.1f}%)"
+                + (f" → 돌파 시 `${short_r['ceil2']:,.1f}`" if short_r["ceil2"] else "")
+                + f"\n- **📦 단기 예상 박스권:** `${short_r['em_low']:,.1f} – ${short_r['em_high']:,.1f}` (±{short_r['em_pct']:.1f}%)"
+                + (f"\n- **⚠️ 하락 주의선:** `${short_r['alert_line']:,.1f}` ({(short_r['alert_line']-spot)/spot*100:+.1f}%)" if short_r["alert_line"] else "\n- **⚠️ 하락 주의선:** 박스권 안정")
+                + f"\n- **🟢 하단 바닥 (1차 지지):** `${short_r['floor']:,.1f}` ({s_pw_gap:+.1f}%)"
+                + (f" → 2차 `${short_r['floor2']:,.1f}`" if short_r["floor2"] else "")
+                + f"\n- **단기 심리:** {sentiment_label(short_r['oi_pc'])}"
             )
-            st.plotly_chart(fig_iv, use_container_width=True)
 
-    with st.expander("📖 처음 보는 분을 위한 10초 설명"):
-        st.markdown(
-            """
-            - **🔴 천장 (저항가):** 주가가 여기까지 오르면 팔려는 물량이 쏟아져 막히기 쉬운 가격입니다.
-            - **🟢 바닥 (지지가):** 주가가 떨어질 때 큰손들이 받쳐주며 버티기 쉬운 방어선입니다.
-            - **📦 예상 박스권:** 옵션 시장이 예상한 정상 주행 범위(약 68% 확률)입니다.
-            - **⚠️ 하락 주의선:** 이 가격 아래로 깨지면 평소보다 출렁임이 훨씬 거칠어질 수 있는 경보선입니다.
-            - **🟣 세력 중심가:** 만기일이 다가올수록 주가가 자석처럼 끌려가기 쉬운 평균 가격대입니다.
-            """
-        )
+        with col_l:
+            st.markdown(f"#### 🏔️ 중장기 가격표 *({long_r['expiry']})*")
+            l_cw_gap = (long_r["ceil"] - spot) / spot * 100.0
+            l_pw_gap = (long_r["floor"] - spot) / spot * 100.0
+            st.markdown(
+                f"- **🔴 큰 천장 (강한 저항):** `${long_r['ceil']:,.1f}` ({l_cw_gap:+.1f}%)"
+                + (f" → 2차 `${long_r['ceil2']:,.1f}`" if long_r["ceil2"] else "")
+                + f"\n- **📦 중장기 예상 박스권:** `${long_r['em_low']:,.1f} – ${long_r['em_high']:,.1f}` (±{long_r['em_pct']:.1f}%)"
+                + f"\n- **🟣 세력 중심가 (자석):** `${long_r['center']:,.1f}` ({(long_r['center']-spot)/spot*100:+.1f}%)"
+                + f"\n- **🟢 큰 바닥 (강한 지지):** `${long_r['floor']:,.1f}` ({l_pw_gap:+.1f}%)"
+                + (f" → 최후 `${long_r['floor2']:,.1f}`" if long_r["floor2"] else "")
+                + f"\n- **중장기 심리:** {sentiment_label(long_r['oi_pc'])}"
+            )
 
-# ==================== TAB 3: 쉬운 마감 브리핑 ====================
-with tab3:
+        opt_c1, opt_c2 = st.columns(2)
+        show_plan = opt_c1.checkbox("🎯 내 목표 매도가 표시 (개인용)", value=False)
+        show_pro = opt_c2.checkbox("🔧 전문가 상세 차트 보기", value=False)
+
+        if show_plan and ticker in TARGET_PLANS:
+            plan = TARGET_PLANS[ticker]
+            t1_txt = f"1차 ${plan['t1']} ({plan['q1']}주)" if plan["t1"] else "1차 없음"
+            t2_txt = f"2차 ${plan['t2']} ({plan['q2']}주)" if plan["t2"] else "2차 없음"
+            st.info(f"🎯 **내 분할 매도 계획 ({ticker}):** {t1_txt} · {t2_txt} | {plan['note']}")
+
+        st.plotly_chart(build_dual_channel_chart(ticker, spot, short_r, long_r, show_plan), use_container_width=True)
+
+        if show_pro and expirations:
+            st.divider()
+            st.subheader("🔧 전문가 상세 차트 (매물 벽 · 만기별 변동성)")
+            pro_exp = st.selectbox("만기 선택", expirations, index=0)
+            pro_r = analyze_horizon(ticker, spot, pro_exp, wide=False)
+            if pro_r and not pro_r["near_df"].empty:
+                vdf = pro_r["near_df"]
+                vdf = vdf[(vdf["strike"] >= spot * 0.80) & (vdf["strike"] <= spot * 1.20)]
+                fig_oi = go.Figure()
+                fig_oi.add_trace(go.Bar(x=vdf["strike"], y=vdf["c_oi"], name="저항 매물(콜)", marker_color="#ef4444"))
+                fig_oi.add_trace(go.Bar(x=vdf["strike"], y=-vdf["p_oi"], name="지지 매물(풋)", marker_color="#22c55e"))
+                fig_oi.add_vline(x=spot, line_dash="dash", line_color="#f8fafc", annotation_text=f"${spot:.1f}")
+                fig_oi.update_layout(
+                    title=f"{ticker} ({pro_exp}) 가격대별 저항(위) · 지지(아래) 매물 벽",
+                    barmode="relative", height=300, margin=dict(l=12, r=12, t=42, b=20),
+                    template="plotly_dark",
+                )
+                st.plotly_chart(fig_oi, use_container_width=True)
+
+            term_exps = select_expirations_by_targets(expirations, [3, 12, 25, 45, 75], max_dte=110)
+            t_rows = []
+            for te in term_exps:
+                tr = analyze_horizon(ticker, spot, te, wide=False)
+                if tr:
+                    t_rows.append({
+                        "만기일": te, "남은일": tr["dte"],
+                        "예상 박스권($)": f"${tr['em_low']:,.1f} – ${tr['em_high']:,.1f}",
+                        "바닥": round(tr["floor"], 1), "천장": round(tr["ceil"], 1),
+                        "IV(%)": round(tr["atm_iv"], 1), "심리": sentiment_label(tr["oi_pc"]),
+                    })
+            if t_rows:
+                st.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
+
+        with st.expander("📖 처음 보는 분을 위한 10초 설명"):
+            st.markdown(
+                """
+                - **🔴 천장 (저항가):** 주가가 오르면 팔려는 물량이 쏟아져 막히기 쉬운 가격입니다.
+                - **🟢 바닥 (지지가):** 주가가 떨어질 때 큰손들이 받쳐주며 버티기 쉬운 방어선입니다.
+                - **📦 예상 박스권:** 옵션 시장이 예상한 정상 주행 범위(약 68% 확률)입니다.
+                - **⚠️ 하락 주의선:** 이 가격 아래로 깨지면 평소보다 출렁임이 거칠어질 수 있는 경보선입니다.
+                - **🟣 세력 중심가:** 만기일이 다가올수록 주가가 자석처럼 끌려가기 쉬운 평균 가격대입니다.
+                """
+            )
+
+
+# ==================== MENU 3: 쉬운 마감 브리핑 ====================
+elif menu == "📰 쉬운 마감 브리핑":
     st.subheader("📰 미국장 마감 쉬운 브리핑")
-    indices = fetch_market_indices()
+    indices = parse_indices_from_batch(price_map)
     i_cols = st.columns(len(indices))
     for i, item in enumerate(indices):
         if item.get("ok"):
             i_cols[i].metric(item["label"], item["val_str"], f"{item['chg_pct']:+.2f}%")
         else:
-            i_cols[i].metric(item["label"], "—", "확인불가")
+            i_cols[i].metric(item["label"], "—", "대기")
 
     st.markdown("##### 📋 단톡방·메모장 복사용 마감 요약 (우측 상단 복사 버튼)")
-    st.code(build_easy_briefing(indices, macro_data, scan_results, cal_rows), language="text")
+    st.code(build_easy_briefing(indices, macro_data, core_data, cal_rows), language="text")
 
     st.markdown("##### 🗞️ 종목별 최신 영문 뉴스 헤드라인")
-    ntk = st.selectbox("뉴스 볼 종목", CORE_TICKERS, index=1, key="news_v5")
+    ntk = st.selectbox("뉴스 볼 종목", CORE_TICKERS, index=1)
     news_list = fetch_ticker_news(ntk, limit=5)
     if news_list:
         for n in news_list:
@@ -1018,12 +968,13 @@ with tab3:
             else:
                 st.markdown(f"- {dtag}**{n['title']}** *(출처: {n['publisher']})*")
     else:
-        st.caption("현재 조회되는 최신 뉴스가 없습니다.")
+        st.caption("현재 조회되는 최신 뉴스가 없거나 야후 뉴스가 일시 지연 중입니다.")
 
-# ==================== TAB 4: 주요 일정 ====================
-with tab4:
+
+# ==================== MENU 4: 주요 일정 ====================
+elif menu == "📅 주요 일정":
     st.subheader("📅 앞으로 꼭 봐야 할 주요 경제 · 실적 일정")
-    st.caption("미국 현지 날짜 기준 · 한국시간(KST) D-Day 자동 표시")
+    st.caption("미국 현지 날짜 기준 · 한국시간(KST) D-Day 자동 표시 (외부 서버 지연 없이 즉시 열림)")
 
     hot = [c for c in cal_rows if 0 <= c["diff"] <= 14]
     if hot:
