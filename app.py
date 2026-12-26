@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v8.7"
+APP_VERSION = "v8.9"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -767,6 +767,29 @@ def inject_custom_css():
             font-size: 11.5px; padding: 3px 8px; border-radius: 8px;
             background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
         }
+        .earn-tag {
+            display: inline-block; font-size: 11px; font-weight: 700; color: #fcd34d;
+            background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.45);
+            border-radius: 6px; padding: 1px 6px; margin-top: 3px;
+        }
+        .lock-tag {
+            display: inline-block; font-size: 11px; font-weight: 700; color: #c4b5fd;
+            background: rgba(139, 92, 246, 0.14); border: 1px solid rgba(139, 92, 246, 0.5);
+            border-radius: 6px; padding: 1px 6px; margin-top: 3px;
+        }
+        details.more-box { margin-top: 8px; border-top: 1px dashed #334155; padding-top: 6px; }
+        details.more-box > summary {
+            cursor: pointer; font-size: 12px; color: #94a3b8; font-weight: 700; list-style: none; padding: 2px 0;
+        }
+        details.more-box > summary::-webkit-details-marker { display: none; }
+        details.more-box > summary::before { content: "▸ "; }
+        details.more-box[open] > summary::before { content: "▾ "; }
+        details.more-box[open] > summary { margin-bottom: 6px; }
+        .top-notice {
+            font-size: 12px; color: #cbd5e1; background: #0f172a; border: 1px solid #334155;
+            border-left: 3px solid #fbbf24; border-radius: 8px; padding: 7px 10px; margin: 2px 0 8px 0; line-height: 1.5;
+            word-break: keep-all;
+        }
         .cal-card {
             background: #0f172a; border: 1px solid #334155; border-radius: 11px;
             padding: 11px 13px; margin-bottom: 9px; color: #f8fafc;
@@ -1310,6 +1333,85 @@ def until_text(r: dict) -> str:
 
 def range_text(r: dict) -> str:
     return f"${r['em_low']:,.1f}–${r['em_high']:,.1f} (±{r['em_pct']:.1f}%)"
+
+
+def next_earn_day(symbol: str) -> tuple[str, bool]:
+    """다음 실적 발표일(YYYY-MM-DD)과 확정 여부. 이미 받아 둔 값(야후 예상치·저장값·일정표)만 쓰고 새로 묻지 않는다."""
+    if symbol in INDEX_ETFS or symbol in EARN_ETFS or symbol in LEVERAGED:
+        return "", False
+    today = datetime.now(US_TZ).date().isoformat()
+    got = []
+    live = (((_market_store().get("est") or {}).get(symbol) or {}).get("data") or {})
+    if live.get("date") and live["date"] >= today:
+        got.append((live["date"], bool(live.get("sure"))))
+    base = EARN_NEXT.get(symbol) or {}
+    if base.get("day") and base["day"] >= today:
+        got.append((base["day"], False))
+    for e in globals().get("cal_dated") or EVENT_CALENDAR:
+        tick = [t.strip().upper() for t in str(e.get("tickers", "")).replace("·", ",").split(",")]
+        title = e.get("title", "")  # 분류가 '락업·실적'이어도 락업 해제 일정은 실적이 아니다
+        if symbol in tick and "실적" in title and not any(w in title for w in ("해제", "락업", "보호예수")) and e.get("date", "") >= today:
+            got.append((e["date"], "예상" not in title and "미확정" not in title))
+    if not got:
+        return "", False
+    day = min(d for d, _ in got)
+    return day, any(s for d, s in got if d == day)
+
+
+def earn_in_range(symbol: str, r: dict) -> str:
+    """실적 발표일이 이 범위의 만기 전이면 '📢 실적 2/24 예상 포함'. 만기 당일 발표는 장 마감 뒤가 많아 넣지 않는다."""
+    day, sure = next_earn_day(symbol)
+    end = range_end(r)
+    if not day or not end or day >= end:
+        return ""
+    est = r.get("iv_est") or r.get("opt_state") == "hv_fallback"
+    return f"📢 실적 {int(day[5:7])}/{int(day[8:10])}{'' if sure else ' 예상'} 포함" + (" · 어림값이라 실적 반응은 빠짐" if est else "")
+
+
+def earn_tag_html(text: str) -> str:
+    return f'<br><span class="earn-tag">{html.escape(text)}</span>' if text else ""
+
+
+def range_end(r: dict) -> str:
+    """범위의 만기일(YYYY-MM-DD). 저장값·어림값은 남은 날로 계산한다."""
+    e = str(r.get("expiry", ""))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", e):
+        return e
+    if r.get("dte"):
+        return (datetime.now(US_TZ).date() + timedelta(days=int(r["dte"]))).isoformat()
+    return ""
+
+
+LOCKUP_WORDS = ("해제", "보호예수", "락업")
+
+
+def lockup_days(symbol: str) -> list[str]:
+    """일정표에 있는 이 종목의 락업(보호예수) 해제일. '해제 직전 마지막 거래일' 같은 안내 일정은 뺀다."""
+    today = datetime.now(US_TZ).date().isoformat()
+    days = set()
+    for e in globals().get("cal_dated") or EVENT_CALENDAR:
+        tick = [t.strip().upper() for t in str(e.get("tickers", "")).replace("·", ",").split(",")]
+        title = e.get("title", "")
+        if symbol in tick and any(w in title for w in LOCKUP_WORDS) and "직전" not in title and e.get("date", "") >= today:
+            days.add(e["date"])
+    return sorted(days)
+
+
+def lockup_in_range(symbol: str, r: dict) -> str:
+    """해제일이 만기 당일까지 들어 있으면 '🔓 락업 해제 1/5 외 2번 포함'. 해제는 그날 장중부터 매물이 나올 수 있어 만기 당일도 넣는다."""
+    end = range_end(r)
+    inside = [d for d in lockup_days(symbol) if end and d <= end]
+    if not inside:
+        return ""
+    first = inside[0]
+    return f"🔓 락업 해제 {int(first[5:7])}/{int(first[8:10])}" + (f" 외 {len(inside) - 1}번" if len(inside) > 1 else "") + " 포함"
+
+
+def event_tags_html(symbol: str, r: dict) -> str:
+    """범위 칸 아래 표시: 실적 · 락업 해제."""
+    out = earn_tag_html(earn_in_range(symbol, r))
+    lock = lockup_in_range(symbol, r)
+    return out + (f'<br><span class="lock-tag">{html.escape(lock)}</span>' if lock else "")
 
 
 def vol_line(short_r: dict, long_r: dict, hv20: float | None) -> str:
@@ -2114,7 +2216,7 @@ def _pct_pos(val: float, lo: float, hi: float) -> float:
     return max(2.0, min(98.0, (val - lo) / (hi - lo) * 100.0))
 
 
-def _render_single_gauge_row(title: str, sub: str, spot: float, r: dict, box_color: str, target_price: float | None, target_label: str) -> str:
+def _render_single_gauge_row(title: str, sub: str, spot: float, r: dict, box_color: str, target_price: float | None, target_label: str, earn: str = "", lock: str = "") -> str:
     vals = [v for v in (spot, r["em_low"], r["em_high"], target_price) if v is not None and math.isfinite(v)]
     lo_raw, hi_raw = min(vals), max(vals)
     span = max(hi_raw - lo_raw, spot * 0.05)
@@ -2130,6 +2232,10 @@ def _render_single_gauge_row(title: str, sub: str, spot: float, r: dict, box_col
     pills = [f'<span class="gpill">📊 {name} <b>${r["em_low"]:,.1f}–${r["em_high"]:,.1f}</b></span>']
     if target_price is not None:
         pills.append(f'<span class="gpill" style="border-color:#38bdf8;color:#7dd3fc;">🎯 {html.escape(target_label)} <b>${target_price:,.1f}</b></span>')
+    if earn:
+        pills.append(f'<span class="earn-tag" style="margin-top:0;">{html.escape(earn)}</span>')
+    if lock:
+        pills.append(f'<span class="lock-tag" style="margin-top:0;">{html.escape(lock)}</span>')
     return (
         f'<div class="gauge-row">'
         f'<div class="gauge-head"><span><b>{html.escape(title)}</b></span><span>{html.escape(sub)}</span></div>'
@@ -2142,14 +2248,14 @@ def _render_single_gauge_row(title: str, sub: str, spot: float, r: dict, box_col
 def render_dual_channel_html(symbol: str, spot: float, short_r: dict, long_r: dict, plan: dict | None) -> str:
     t1 = plan.get("t1") if plan else None
     t2 = plan.get("t2") if plan else None
-    row_s = _render_single_gauge_row(f"⚡ 단기 ({until_text(short_r)})", f"±{short_r['em_pct']:.1f}%", spot, short_r, "rgba(56, 189, 248, 0.45)", t1, "1차 목표")
-    row_l = _render_single_gauge_row(f"🏔️ 중장기 ({until_text(long_r)})", f"±{long_r['em_pct']:.1f}%", spot, long_r, "rgba(168, 85, 247, 0.45)", t2, "2차 목표")
+    row_s = _render_single_gauge_row(f"⚡ 단기 ({until_text(short_r)})", f"±{short_r['em_pct']:.1f}%", spot, short_r, "rgba(56, 189, 248, 0.45)", t1, "1차 목표", earn_in_range(symbol, short_r), lockup_in_range(symbol, short_r))
+    row_l = _render_single_gauge_row(f"🏔️ 중장기 ({until_text(long_r)})", f"±{long_r['em_pct']:.1f}%", spot, long_r, "rgba(168, 85, 247, 0.45)", t2, "2차 목표", earn_in_range(symbol, long_r), lockup_in_range(symbol, long_r))
     thin = '<div style="font-size:12.5px; color:#fbbf24; font-weight:700; margin:2px 0 6px 0;">⚠️ 옵션 거래가 얇아 예상 범위와 검토가의 신뢰도가 낮습니다</div>' if short_r.get("low_liquidity") and short_r.get("opt_state") != "hv_fallback" else ""
     return (
         f'<div class="gauge-wrap">'
         f'<div class="gauge-title">'
         f'<span>🗺️ {html.escape(symbol)} 옵션이 보는 범위</span>'
-        f'<span style="font-size:11.5px; color:#94a3b8;">과거 10번 중 7번이 이 안에서 끝남{" · 파란 점 = 내 목표가" if t1 or t2 else ""}</span>'
+        f'<span style="font-size:11.5px; color:#94a3b8;">과거 10번 중 7번이 이 안에서 끝남 · 지지·저항 아님{" · 파란 점 = 내 목표가" if t1 or t2 else ""}</span>'
         f'</div>'
         f'{thin}{row_s}{row_l}'
         f'</div>'
@@ -2949,6 +3055,16 @@ def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) ->
     if short_r.get("opt_state") == "hv_fallback":
         return " ".join(parts + [f"옵션 값을 받지 못해 최근 20일 변동성으로 어림한 범위만 보여 줍니다: 7일 **${short_r['em_low']:,.1f}–${short_r['em_high']:,.1f}**."])
     parts.append(f"옵션이 보는 {until_text(short_r)} 범위는 **{range_text(short_r)}**입니다. 과거에는 10번 중 7번이 이 안에서 끝났습니다.")
+    e_day, e_sure = next_earn_day(symbol)
+    if e_day and (earn_in_range(symbol, short_r) or earn_in_range(symbol, long_r)):
+        which = "단기 범위부터" if earn_in_range(symbol, short_r) else f"{until_text(long_r)} 범위에"
+        est = short_r.get("iv_est") or short_r.get("opt_state") == "hv_fallback"
+        parts.append(f"다음 실적({int(e_day[5:7])}/{int(e_day[8:10])}{'' if e_sure else ' 예상'})이 {which} 들어 있어, "
+                     + ("이 기간에는 실적 반응이 더해질 수 있습니다. 다만 지금 범위는 어림값이라 그 반응이 빠져 있습니다." if est else "그 폭에는 실적 반응까지 포함돼 있습니다."))
+    lock_r = short_r if lockup_in_range(symbol, short_r) else long_r if lockup_in_range(symbol, long_r) else None
+    if lock_r:
+        inside = [d for d in lockup_days(symbol) if d <= range_end(lock_r)]
+        parts.append(f"{until_text(lock_r)} 락업 해제가 {len(inside)}번({', '.join(f'{int(d[5:7])}/{int(d[8:10])}' for d in inside)}) 있습니다. 풀린 주식이 한꺼번에 팔리면 평소보다 크게 흔들릴 수 있습니다.")
     return thin + " ".join(parts)
 
 
@@ -4331,6 +4447,12 @@ if hasattr(st, "segmented_control"):
 else:
     menu = st.selectbox("메뉴 이동", MENU_ITEMS, label_visibility="collapsed")
 
+st.markdown(
+    '<div class="top-notice">ℹ️ 이 앱은 <b>사라·팔라를 정해 주지 않습니다.</b> '
+    '예상 범위는 "이만큼 흔들릴 수 있다"는 폭이지, 지지선·저항선이 아닙니다.</div>',
+    unsafe_allow_html=True,
+)
+
 with st.expander("📌 이 앱 쓰는 법 (처음이면 한 번 읽어 주세요)", expanded=False):
     st.markdown(
         """
@@ -4338,12 +4460,12 @@ with st.expander("📌 이 앱 쓰는 법 (처음이면 한 번 읽어 주세요
 
         **살 때 (순서대로)**
         1. **이유:** 📊 실적 탭과 🔍 종목검색의 'AI에게 물어볼 글'로 사업부터 확인합니다. 이유가 없으면 앱 숫자가 좋아도 사지 않습니다.
-        2. **금액:** 🎲 '한 달 안에 10% 넘게 빠진 적'이 높을수록 적게 삽니다. 그 일이 실제로 일어나도 견딜 만큼만 삽니다.
+        2. **금액:** 예상 범위가 넓을수록, 🔧 자세히 보기의 🎲 '한 달 안에 10% 넘게 빠진 적'이 높을수록 적게 삽니다. 그 일이 실제로 일어나도 견딜 만큼만 삽니다.
         3. **속도:** 📰 브리핑 색이 🟢이면 계획대로, 🟡이면 금액을 줄이고, 🔴이면 현금을 남깁니다. 종목이 200일선 아래면(매수 칸이 흐림) 추가 매수를 쉽니다.
-        4. **가격:** 🛒 매수 검토가에 지정가를 걸어 둡니다. 닿지 않으면 사지 않아도 괜찮습니다.
-        5. **날짜:** 📅 일정 탭에서 실적일을 봅니다. 그 직전에는 한꺼번에 사지 않습니다 (시험한 규칙은 아니고 상식입니다).
+        4. **가격:** 🔧 자세히 보기의 🛒 매수 검토가에 지정가를 걸어 둡니다. 닿지 않으면 사지 않아도 괜찮습니다.
+        5. **날짜:** 범위에 📢 실적 포함이나 🔓 락업 해제 포함 표시가 있으면, 그 기간에 크게 흔들릴 일정이 있다는 뜻입니다. 그 직전에는 한꺼번에 사지 않습니다 (시험한 규칙은 아니고 상식입니다).
 
-        **팔 때:** 앱 숫자로 팔지 않습니다. 정해 둔 비중을 넘었거나 사는 이유가 깨졌을 때만 팔고, 💰 매도 검토가를 팔 가격으로 참고합니다. 과거에는 매도 검토가에 판 뒤에도 개별주가 평균 8–9% 더 올랐습니다.
+        **팔 때:** 앱 숫자로 팔지 않습니다. 정해 둔 비중을 넘었거나 사는 이유가 깨졌을 때만 일부를 팝니다. 팔기로 정했다면 절반은 바로, 절반은 🔧 자세히 보기의 💰 매도 검토가에 겁니다. 과거 관심 종목에서 매도 검토가에 걸고 한 달 안에 안 닿으면 판 쪽은, 바로 판 것보다 평균 0.7–1% 비싸게 팔렸고 10번 중 7번은 더 비쌌습니다. 다만 안 닿은 때는 그사이 평균 6% 떨어져 있었습니다. 들고 있었다면 개별주는 그 뒤로도 평균 8–9% 더 올랐습니다.
 
         **꼭 기억할 것**
         - 모든 숫자는 2010–2026년 기록입니다. 최근 몇 년은 과거보다 급락이 더 잦았습니다.
@@ -4719,7 +4841,17 @@ elif menu == "🗺️ 관심종목":
 
         liq_tag = ' <span class="meta-badge-warn">유동성 얇음</span>' if sr.get("low_liquidity") else ""
         cells = review_cells_html(sym, sr, lr, sp)
-        cells_note = "<br>검토가는 추천이 아닌 참고 가격 · 괄호는 지금 주가와 차이" if cells else ""
+        cells_note = '<div style="font-size:11px; color:#94a3b8; margin-top:6px;">검토가는 추천이 아닌 참고 가격 · 괄호는 지금 주가와 차이</div>' if cells else ""
+        more_html = (
+            f'<details class="more-box"><summary>🔧 자세히 보기 (하루 움직임 · 급락 빈도{" · 매수·매도 검토가" if cells else ""})</summary>'
+            f'<div class="stock-grid">'
+            f'<div class="stock-cell"><span class="stock-cell-label">🌊 하루 움직임</span>'
+            f'<span class="stock-cell-val">{html.escape(vol_line(sr, lr, (price_map.get(sym) or {}).get("hv20")).replace("🌊 ", "").replace("옵션이 보는 하루 움직임 ", "옵션 "))}</span></div>'
+            f'<div class="stock-cell"><span class="stock-cell-label">🎲 한 달 안에 10% 넘게 빠진 적</span>'
+            f'<span class="stock-cell-val">{risk_label(sym, risk, sr) if price_ok else "현재가 확인 못함"}</span></div>'
+            f'{cells}'
+            f'</div>{cells_note}</details>'
+        )
         card_html = (
             f'<div class="stock-card">'
             f'<div class="stock-card-head">'
@@ -4730,17 +4862,13 @@ elif menu == "🗺️ 관심종목":
             f'</div>'
             f'{caution_line_html(price_map.get(sym)) if price_ok else ""}'
             f'<div class="stock-grid">'
-            f'<div class="stock-cell"><span class="stock-cell-label">⚡ 단기 범위 ({until_text(sr)})</span>'
-            f'<span class="stock-cell-val">{range_text(sr)}</span></div>'
-            f'<div class="stock-cell"><span class="stock-cell-label">🏔️ 중장기 범위 ({until_text(lr)})</span>'
-            f'<span class="stock-cell-val">{range_text(lr)}</span></div>'
-            f'<div class="stock-cell"><span class="stock-cell-label">🌊 하루 움직임</span>'
-            f'<span class="stock-cell-val">{html.escape(vol_line(sr, lr, (price_map.get(sym) or {}).get("hv20")).replace("🌊 ", "").replace("옵션이 보는 하루 움직임 ", "옵션 "))}</span></div>'
-            f'<div class="stock-cell"><span class="stock-cell-label">🎲 한 달 안에 10% 넘게 빠진 적</span>'
-            f'<span class="stock-cell-val">{risk_label(sym, risk, sr) if price_ok else "현재가 확인 못함"}</span></div>'
-            f'{cells}'
+            f'<div class="stock-cell"><span class="stock-cell-label">⚡ 단기 예상 범위 ({until_text(sr)})</span>'
+            f'<span class="stock-cell-val">{range_text(sr)}{event_tags_html(sym, sr)}</span></div>'
+            f'<div class="stock-cell"><span class="stock-cell-label">🏔️ 중장기 예상 범위 ({until_text(lr)})</span>'
+            f'<span class="stock-cell-val">{range_text(lr)}{event_tags_html(sym, lr)}</span></div>'
             f'</div>'
-            f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">옵션 기준: {html.escape(option_source_text(sr))}{cells_note}</div>'
+            f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">옵션 기준: {html.escape(option_source_text(sr))}</div>'
+            f'{more_html}'
             f'</div>'
         )
         st.markdown(card_html, unsafe_allow_html=True)
@@ -4762,7 +4890,7 @@ elif menu == "🗺️ 관심종목":
         if risk is not None:
             risk_rows.append({"symbol": sym, "risk": risk})
 
-    if risk_rows:
+    if risk_rows and st.checkbox("🔧 급락 빈도 비교 그래프 보기", value=False, key="risk_chart_on"):
         rdf = pd.DataFrame(risk_rows).sort_values("risk", ascending=True)
         fig_c = go.Figure(go.Bar(
             x=rdf["symbol"], y=rdf["risk"], marker_color=["#ef4444" if v >= 25 else "#f59e0b" if v > 10 else "#38bdf8" for v in rdf["risk"]],
@@ -4790,7 +4918,10 @@ elif menu == "🗺️ 관심종목":
 
             - **📈 오르는 흐름 · ↔️ 200일선 갈림길 · 📉 내리는 흐름:** 주가가 최근 200거래일 평균(200일선)보다 2% 넘게 위인지, 위아래 2% 안인지, 2% 넘게 아래인지입니다
             - **🎲 한 달 안에 10% 넘게 빠진 적:** 옵션 변동성이 지금과 비슷했던 날 뒤 21거래일을 센 값입니다. 평소는 개별주 100번 중 {RISK_USUAL[False]}번, 지수 {RISK_USUAL[True]}번입니다. 지수는 200일선 위치로 셌습니다
-            - **단기·중장기 범위:** 옵션 가격으로 거꾸로 계산한 범위입니다. 과거에는 10번 중 7번이 만기 때 이 안에서 끝났습니다
+            - **단기·중장기 예상 범위:** 옵션 가격으로 거꾸로 계산한 범위입니다. 과거에는 10번 중 7번이 만기 때 이 안에서 끝났습니다. 이 범위의 끝이 지지선·저항선이라는 뜻은 아닙니다
+            - **📢 실적 포함:** 다음 실적 발표일이 그 범위의 만기 전에 있다는 표시입니다. 그 범위에는 시장이 예상하는 실적 반응까지 들어 있습니다. '예상'이 붙으면 회사가 날짜를 아직 확정하지 않은 것입니다
+            - **🔓 락업 해제 포함:** 상장 전 주주의 주식이 팔 수 있게 풀리는 날이 그 범위 기간 안에 있다는 표시입니다. 📅 일정 탭에 적힌 날짜로 붙입니다. 매물이 몰리면 크게 흔들릴 수 있지만, 이 앱이 과거 기록으로 시험한 규칙은 아닙니다
+            - **🔧 자세히 보기:** 하루 움직임·급락 빈도·매수·매도 검토가는 카드 아래를 눌러야 보입니다
             - **🌊 하루 움직임:** 옵션이 보는 하루 움직임과 최근 20일 실제 움직임입니다. 둘이 크게 달랐던 때도, 그 뒤 실제 움직임은 옵션 쪽에 가까웠습니다
             - **⚠️ 매수 주의:** 주가가 200일선보다 아래에 있다는 표시입니다. 매수 금지가 아니라, 더 깊이 빠질 수 있으니 나눠서 보라는 뜻입니다. 이때는 매수 검토가도 흐리게 보입니다
             - **🛒 매수 · 💰 매도 검토가:** 옵션 값으로 계산한 참고 가격이며 추천이 아닙니다 (읽는 법과 과거 시험 결과는 종목검색 탭에 있습니다)
@@ -4929,6 +5060,21 @@ elif menu == "🔍 종목검색":
 
         risk = month_risk(ticker, short_r, long_r)
         risk_line = f'🎲 한 달 안에 10% 넘게 빠진 적: <b>{risk_label(ticker, risk, short_r)}</b><br>' if risk is not None else ""
+        e_day, e_sure = next_earn_day(ticker)
+        e_in = earn_in_range(ticker, short_r) or earn_in_range(ticker, long_r)
+        earn_line = (
+            f'<div style="font-size:12.5px; color:#fcd34d; font-weight:700; margin-bottom:6px;">📢 다음 실적 {int(e_day[5:7])}/{int(e_day[8:10])}{"" if e_sure else " (예상일)"}'
+            f'{" · 아래 " + ("단기·중장기" if earn_in_range(ticker, short_r) else "중장기") + " 예상 범위에 실적 반응이 들어 있음" if e_in else ""}</div>'
+            if e_day else ""
+        )
+        l_in = "단기·중장기" if lockup_in_range(ticker, short_r) else "중장기" if lockup_in_range(ticker, long_r) else ""
+        l_days = lockup_days(ticker)
+        if l_days:
+            l_txt = ", ".join(f"{int(d[5:7])}/{int(d[8:10])}" for d in l_days[:4]) + (" 등" if len(l_days) > 4 else "")
+            earn_line += (
+                f'<div style="font-size:12.5px; color:#c4b5fd; font-weight:700; margin-bottom:6px;">🔓 락업 해제 {l_txt}'
+                f'{" · 아래 " + l_in + " 예상 범위 기간 안" if l_in else ""}</div>'
+            )
         st.markdown(
             f'<div class="stock-card">'
             f'<div class="stock-card-head">'
@@ -4938,9 +5084,7 @@ elif menu == "🔍 종목검색":
             f'<div style="font-size:13.5px; font-weight:700;">{st_badge}</div>'
             f'</div>'
             f'{caution_line_html(px) if price_ok else ""}'
-            f'<div style="font-size:12.5px; color:#cbd5e1; margin-bottom:6px; line-height:1.65;">'
-            f'{risk_line}{html.escape(vol_line(short_r, long_r, hv20))}'
-            f'</div>{src_badge}{liq_badge}{hit_badge}</div>',
+            f'{earn_line}{src_badge}{liq_badge}{hit_badge}</div>',
             unsafe_allow_html=True,
         )
 
@@ -4953,11 +5097,23 @@ elif menu == "🔍 종목검색":
             unsafe_allow_html=True,
         )
 
+        if plan:
+            t1_txt = f"1차 ${plan['t1']} ({plan.get('q1', 0)}주)" if plan.get("t1") else "1차 없음"
+            t2_txt = f"2차 ${plan['t2']} ({plan.get('q2', 0)}주)" if plan.get("t2") else "2차 없음"
+            st.info(f"🎯 **내 분할 매도 계획 ({ticker}):** {t1_txt} · {t2_txt}" + (f" | {plan.get('note', '')}" if plan.get("note") else ""))
+
+        st.markdown(render_dual_channel_html(ticker, spot, short_r, long_r, plan), unsafe_allow_html=True)
+
+        more_box = st.expander("🔧 자세히 보기 (급락 빈도 · 하루 움직임 · 매수·매도 검토가 · 만기별 범위)", expanded=False)
+        more_box.markdown(
+            f'<div style="font-size:12.5px; color:#cbd5e1; margin-bottom:8px; line-height:1.65;">{risk_line}{html.escape(vol_line(short_r, long_r, hv20))}</div>',
+            unsafe_allow_html=True,
+        )
         box_html = review_box_html(ticker, short_r, long_r, spot, (px or {}).get("sma200"))
         if box_html:
-            st.markdown(box_html, unsafe_allow_html=True)
-            with st.expander("📖 매수·매도 검토가 읽는 법 · 과거 시험 결과", expanded=False):
-                st.markdown(
+            more_box.markdown(box_html, unsafe_allow_html=True)
+            if more_box.checkbox("📖 매수·매도 검토가 읽는 법 · 과거 시험 결과", value=False, key=f"review_help_{ticker}"):
+                more_box.markdown(
                     """
                     **공통**
                     - **어떻게 정하나:** 옵션이 예상하는 변동폭 근처(0.5–1.5배)에서 매수는 아래쪽 풋, 매도는 위쪽 콜이 가장 많이 쌓인 가격입니다. 업데이트 때 한 번 정하고 다음 업데이트까지 고정합니다.
@@ -4980,7 +5136,20 @@ elif menu == "🔍 종목검색":
                     """
                 )
         elif long_r.get("opt_state") in ("saved", "hv_fallback"):
-            st.caption("🛒💰 옵션이 없는 종목이라 매수·매도 검토가를 계산할 수 없습니다." if opt_state == "none" else "🛒💰 매수·매도 검토가는 옵션 값을 받은 뒤에 표시됩니다.")
+            more_box.caption("🛒💰 옵션이 없는 종목이라 매수·매도 검토가를 계산할 수 없습니다." if opt_state == "none" else "🛒💰 매수·매도 검토가는 옵션 값을 받은 뒤에 표시됩니다.")
+
+        show_pro = more_box.checkbox("📅 만기별 예상 범위 보기 (실적일이 낀 만기에서 변동성이 튀는지 확인)", value=False)
+        if show_pro and expirations:
+            term_exps = select_expirations_by_targets(expirations, [3, 12, 25, 45, 75], max_dte=110)
+            t_rows = []
+            for te in term_exps:
+                tr = analyze_horizon(ticker, spot, te, wide=False, listed=listed)
+                if tr:
+                    tag = earn_in_range(ticker, tr)
+                    t_rows.append({"만기일": te, "남은 날": tr["dte"], "예상 범위": f"${tr['em_low']:,.1f}–${tr['em_high']:,.1f}", "±%": round(tr["em_pct"], 1), "옵션 변동성(%)": round(tr["atm_iv"], 1), "실적": "포함" if tag else "", "락업 해제": "포함" if lockup_in_range(ticker, tr) else ""})
+            if t_rows:
+                more_box.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
+                more_box.caption("실적이 포함되기 시작하는 만기부터 옵션 변동성(%)이 툭 튀는 경우가 많습니다. 그 차이가 시장이 예상하는 실적 반응의 크기입니다.")
 
         if price_ok and st.toggle("🤖 AI에게 물어볼 글 만들기", key=f"ask_ai_{ticker}"):
             st.caption("이 화면·실적·시장 숫자를 넣은 질문입니다. 복사해서 클로드·제미나이·뮤즈에 붙여 넣으세요. 웹 검색이 되는 AI에서 가장 잘 됩니다.")
@@ -5002,31 +5171,16 @@ elif menu == "🔍 종목검색":
             render_code_wrapped(ask_text, 260)
             st.caption("오른쪽 위 복사 버튼을 누르면 전체가 복사됩니다. 평균 매수가나 비중까지 묻고 싶으면 AI 채팅창에 이어서 적으세요. 이 앱에는 적지도 저장하지도 않습니다.")
 
-        if plan:
-            t1_txt = f"1차 ${plan['t1']} ({plan.get('q1', 0)}주)" if plan.get("t1") else "1차 없음"
-            t2_txt = f"2차 ${plan['t2']} ({plan.get('q2', 0)}주)" if plan.get("t2") else "2차 없음"
-            st.info(f"🎯 **내 분할 매도 계획 ({ticker}):** {t1_txt} · {t2_txt}" + (f" | {plan.get('note', '')}" if plan.get("note") else ""))
-
-        st.markdown(render_dual_channel_html(ticker, spot, short_r, long_r, plan), unsafe_allow_html=True)
-
-        show_pro = st.checkbox("🔧 만기별 예상 범위 보기 (실적일이 낀 만기에서 변동성이 튀는지 확인)", value=False)
-        if show_pro and expirations:
-            term_exps = select_expirations_by_targets(expirations, [3, 12, 25, 45, 75], max_dte=110)
-            t_rows = []
-            for te in term_exps:
-                tr = analyze_horizon(ticker, spot, te, wide=False, listed=listed)
-                if tr:
-                    t_rows.append({"만기일": te, "남은 날": tr["dte"], "예상 범위": f"${tr['em_low']:,.1f}–${tr['em_high']:,.1f}", "±%": round(tr["em_pct"], 1), "옵션 변동성(%)": round(tr["atm_iv"], 1)})
-            if t_rows:
-                st.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
-                st.caption("옵션 변동성(%)이 앞뒤 만기보다 툭 튀는 만기에는 실적 같은 큰 일정이 끼어 있는 경우가 많습니다.")
 
         with st.expander("📖 처음 보는 분을 위한 10초 설명 & 유의사항", expanded=False):
             st.markdown(
                 """
                 - **📈 흐름:** 주가가 200일선보다 2% 넘게 위면 오르는 흐름, 2% 넘게 아래면 내리는 흐름, 그 사이면 갈림길입니다.
                 - **🎲 한 달 안에 10% 넘게 빠진 적:** 옵션 변동성이 지금과 비슷했던 날 뒤를 센 과거 비율입니다. 금액을 정할 때 씁니다.
-                - **📊 옵션이 보는 범위:** 옵션 가격에서 거꾸로 계산한 범위입니다. 과거 개별주는 10번 중 7번이 이 안에서 끝났습니다.
+                - **📊 옵션이 보는 범위:** 옵션 가격에서 거꾸로 계산한 범위입니다. 과거 개별주는 10번 중 7번이 이 안에서 끝났습니다. 범위의 끝은 지지선·저항선이 아닙니다.
+                - **📢 실적 포함:** 다음 실적 발표일이 그 범위의 만기 전에 있다는 뜻입니다. 범위에 실적 반응까지 들어 있습니다.
+                - **🔓 락업 해제 포함:** 상장 전 주주의 주식이 풀리는 날이 그 기간 안에 있다는 뜻입니다. 매물이 몰리면 평소보다 크게 흔들릴 수 있습니다.
+                - **🔧 자세히 보기:** 급락 빈도·검토가·만기별 범위는 눌러야 보입니다. 처음이면 위의 흐름과 범위만 봐도 됩니다.
                 - **🛒 매수 · 💰 매도 검토가:** 예상 범위의 0.5–1.5배 거리에서 옵션이 가장 많이 쌓인 가격입니다. 지정가를 걸 자리를 고를 때 쓰고, 그 가격에서 버티거나 막힌다는 뜻은 아닙니다.
                 - **※ 유의사항:** Yahoo Finance 지연 데이터(막히면 OCC 공식 미결제약정) 기반 참고값입니다. 앞날을 맞히는 도구가 아니라 지금 얼마나 거친지 재는 도구입니다.
                 """
