@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v8.9"
+APP_VERSION = "v9.0"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -2353,6 +2353,95 @@ def fetch_market_news(day: str) -> dict:
     return {"items": list(box["items"].values()), "start": start, "state": "ok" if any(map(is_wrap, fresh())) else "down" if box["down"] else "wait" if now < start + 5 * 3600 else "late"}
 
 
+
+# ---- 휴장일 뉴스 브리핑: 미국 증시가 쉬는 날에는 숫자 대신 그동안 나온 주요 기사만 모아 보여 준다 ----
+HOLIDAY_KEEP = (r"미국|美|뉴욕|월가|연준|Fed|FOMC|파월|트럼프|백악관|관세|무역|수출\s?(?:통제|규제)|중국|中|반도체|엔비디아|AI|인공지능|빅테크|"
+                r"유가|원유|국채|금리|달러|물가|인플레|고용|전쟁|휴전|이란|러시아|우크라|이스라엘|테슬라|애플|구글|알파벳|아마존|메타|"
+                r"마이크로소프트|팔란티어|앤트로픽|스페이스\s?X|스페이스엑스|오픈AI|브로드컴|마이크론|아리스타|나스닥|S&P|다우")
+HOLIDAY_DROP = r"코스피|코스닥|개미|국내\s?증시|삼성전자|하이닉스|부동산|아파트|청약|국민연금|부고|인사\]|\[포토|\[사진|\[영상|\[그래픽"
+WATCH_NAMES = {
+    "NVDA": r"엔비디아|nvidia", "GOOGL": r"구글|알파벳|google|alphabet", "AMZN": r"아마존|amazon", "META": r"메타|\bmeta\b",
+    "PLTR": r"팔란티어|palantir", "ANT": r"앤트로픽|anthropic", "SPCX": r"스페이스\s?X|스페이스엑스|spacex", "ANET": r"아리스타|arista",
+    "QQQ": r"나스닥|nasdaq", "MSFT": r"마이크로소프트|microsoft", "MU": r"마이크론|micron", "TSLA": r"테슬라|tesla", "AAPL": r"애플|apple",
+    "AVGO": r"브로드컴|broadcom", "SPY": r"S&P|에스앤피",
+}
+HOLIDAY_FETCH_SEC = 1800
+
+
+def holiday_view() -> bool:
+    """미국 날짜로 오늘이 거래일이 아니면(주말·공휴일) 휴장일 화면."""
+    return not _is_us_trading_day(datetime.now(US_TZ).date())
+
+
+def next_open_ts() -> float:
+    d = datetime.now(US_TZ).date() + timedelta(days=1)
+    while not _is_us_trading_day(d):
+        d += timedelta(days=1)
+    return datetime(d.year, d.month, d.day, 9, 30, tzinfo=US_TZ).timestamp()
+
+
+def fetch_holiday_news(since: float) -> dict:
+    """지난 거래일 마감 뒤 나온 기사. 30분에 한 번까지만 3곳을 읽는다. state: ok · down"""
+    store, now = _market_store(), time.time()
+    box = store.setdefault("holiday_news", {"items": {}, "ts": 0.0, "down": False})
+    if now - box["ts"] >= HOLIDAY_FETCH_SEC and store["news_lock"].acquire(blocking=False):
+        try:
+            box["ts"] = now
+            _count("news", len(NEWS_FEEDS))
+            pool = ThreadPoolExecutor(max_workers=len(NEWS_FEEDS))
+            jobs = [pool.submit(_read_feed, *feed) for feed in NEWS_FEEDS]
+            pool.shutdown(wait=False)
+            limit, alive = time.monotonic() + 7, 0
+            for job in jobs:
+                try:
+                    got = job.result(timeout=max(0.1, limit - time.monotonic()))
+                except Exception:
+                    continue
+                alive += 1
+                box["items"].update({i["link"]: i for i in got})
+            box["down"] = not alive
+            box["items"] = {k: v for k, v in box["items"].items() if v["ts"] >= now - 6 * 86400}  # 오래된 기사는 버린다
+        finally:
+            store["news_lock"].release()
+    items = [i for i in box["items"].values() if i["ts"] >= since]
+    return {"items": items, "state": "down" if box["down"] and not items else "ok", "ts": box["ts"]}
+
+
+def _near_same(a: str, b: str) -> bool:
+    """같은 매체의 거의 같은 제목(속보 → 종합)인지."""
+    ga, gb = ({x[i:i + 2] for i in range(len(x) - 1)} for x in (re.sub(r"\W", "", s) for s in (a, b)))
+    return bool(ga and gb) and len(ga & gb) / min(len(ga), len(gb)) >= 0.6
+
+
+def holiday_digest(items: list[dict], watch: list[str]) -> tuple[list[dict], list[dict]]:
+    """(관심 종목 관련, 시장·경제) 기사. 최신순, 같은 매체의 겹치는 제목은 하나만."""
+    bare = lambda x: re.sub(r"^\s*\[(?:속보|단독|1보|2보)\]\s*", "", _clean_title(x["title"]))
+    seen = []
+    for i in sorted(items, key=lambda x: -x["ts"]):
+        t = bare(i)
+        if i["src"] != "WSJ" and (re.search(HOLIDAY_DROP, t) or not re.search(HOLIDAY_KEEP, t)):
+            continue
+        twin = next((k for k, s in enumerate(seen) if s["src"] == i["src"] and _near_same(t, bare(s))), None)
+        if twin is None:
+            seen.append(i)
+        elif len(t) > len(bare(seen[twin])):  # 속보와 정리 기사가 겹치면 내용이 더 많은 제목을 남긴다
+            seen[twin] = i
+    mine, world = [], []
+    for i in sorted(seen, key=lambda x: -x["ts"]):
+        tags = [s for s in watch if s in WATCH_NAMES and re.search(WATCH_NAMES[s], bare(i), re.I)]
+        (mine if [s for s in tags if s not in ("QQQ", "SPY")] else world).append({**i, "watch": tags})
+    return mine[:8], world[:12]
+
+
+def holiday_news_html(rows: list[dict]) -> str:
+    return "".join(
+        '<div style="margin:7px 0; line-height:1.5;">'
+        + (f'<span class="earn-tag" style="margin:0 4px 0 0;">{" · ".join(r["watch"])}</span>' if r.get("watch") else "")
+        + f'<a href="{html.escape(r["link"])}" target="_blank" rel="noopener" style="color:#e2e8f0; text-decoration:none; font-weight:600;">{html.escape(r["title"])} ↗</a> '
+        f'<span style="color:#94a3b8; font-size:11.5px;">({html.escape(r["src"])}{" · 영문" if r["src"] == "WSJ" else ""} {kst_text(r["ts"], "%m/%d %H:%M")})</span></div>'
+        for r in rows
+    )
+
 NEWS_UP = r"상승|급등|반등|강세|폭등|랠리|껑충|질주|선방|버텼|훈풍|신고가|최고치|최고가|↑"
 NEWS_DOWN = r"하락|급락|약세|부진|폭락|발목|휘청|밀려|주춤|찬바람|흔들|털썩|후퇴|↓"
 NEWS_MOVE = rf"{NEWS_UP}|{NEWS_DOWN}|혼조|출렁|보합|변동|숨\s?고르기"
@@ -4478,6 +4567,8 @@ with st.expander("📌 이 앱 쓰는 법 (처음이면 한 번 읽어 주세요
 cal_dated, cal_undated, cal_source_label = load_calendar_events()
 cal_rows = get_calendar_rows(cal_dated)
 now_kst_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
+HOLIDAY_VIEW = holiday_view()
+NEWS_ONLY = menu == "📰 브리핑" and HOLIDAY_VIEW and not st.session_state.get("holiday_show_last", False)
 
 if menu not in ("📅 주요일정", "📊 실적"):
     price_map = fetch_all_market_prices(tuple(watch_tickers), force=bool(st.session_state.force_price))
@@ -4550,7 +4641,8 @@ if menu not in ("📅 주요일정", "📊 실적"):
         opt_badge_html = f'<span class="{bcls}">⚠️ 옵션: {old_txt or saved_txt}</span>'
         opt_source_str = old_txt or saved_txt
 
-    st.markdown(
+    if not NEWS_ONLY:
+      st.markdown(
         f'<div class="meta-strip">'
         f'{price_line}'
         f'⏱️ <b>조회:</b> {html.escape(fetched_kst)}<br>'
@@ -4579,24 +4671,68 @@ if menu not in ("📅 주요일정", "📊 실적"):
     else:
         sig_bg = "rgba(34,197,94,0.15); border:1px solid #22c55e;"
     q_price_txt = f"<b>${q_spot:,.2f}</b> ({fmt_chg(q_chg)})" if q_live else f"{html.escape(q_s['price_note'])} ${q_spot:,.2f}"
+    if not NEWS_ONLY:
+        st.markdown(
+            f'<div class="top-signal-bar" style="background:{sig_bg}">'
+            f'<b>나스닥(QQQ) {q_st}</b> · {q_price_txt} &nbsp;|&nbsp; '
+            f'{html.escape(top_nums) or "거시 숫자 확인 못함"}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        with st.expander("🚦 거시 · 신용(HY·Single-B·CCC) · QQQ 자세히", expanded=False):
+            st.markdown(render_macro_cards_html(all_risk_indicators), unsafe_allow_html=True)
+            st.markdown(
+                f"- **QQQ 옵션이 보는 범위:** 단기 {range_text(q_s)} {until_text(q_s)} · 중장기 {range_text(q_l)} {until_text(q_l)}\n"
+                f"- **QQQ 하락 주의선:** `{q_al_lbl}` ({q_cush_txt}). 지수는 이 아래에서 다음 날 움직임이 약 33% 더 컸습니다. 브리핑 종합 분석의 조건으로만 씁니다."
+            )
+
+
+# ==================== MENU 1-0: 휴장일 뉴스 브리핑 ====================
+show_last = True
+if menu == "📰 브리핑" and HOLIDAY_VIEW:
+    try:
+        since = _news_window(price_date)[0] if price_date else time.time() - 3 * 86400
+    except ValueError:
+        since = time.time() - 3 * 86400
+    with st.spinner("🗞️ 휴장 중 나온 기사를 모으는 중입니다…"):
+        h_news = fetch_holiday_news(since)
+    h_mine, h_world = holiday_digest(h_news["items"], watch_tickers)
+    us_today = datetime.now(US_TZ).date()
+    why_closed = "주말" if us_today.weekday() >= 5 else "공휴일"
+    last_txt = f"{int(price_date[5:7])}/{int(price_date[8:10])}" if price_date else "지난 거래일"
     st.markdown(
-        f'<div class="top-signal-bar" style="background:{sig_bg}">'
-        f'<b>나스닥(QQQ) {q_st}</b> · {q_price_txt} &nbsp;|&nbsp; '
-        f'{html.escape(top_nums) or "거시 숫자 확인 못함"}'
+        f'<div class="conclusion-box" style="border-left-color:#a78bfa;">'
+        f'<div style="font-size:12px; color:#c4b5fd; font-weight:700; margin-bottom:4px;">🗞️ 휴장일 뉴스 브리핑 · 미국 증시 {why_closed} 휴장</div>'
+        f'<div style="font-size:15.5px; font-weight:800; line-height:1.45;">오늘은 새 시세가 없어, {last_txt} 마감 뒤 나온 주요 기사만 모았습니다.</div>'
+        f'<div style="font-size:12.5px; color:#cbd5e1; margin-top:5px;">다음 개장: {kst_text(next_open_ts(), "%m/%d %H:%M KST")} · 기사 확인 {kst_text(h_news["ts"], "%H:%M") if h_news["ts"] else "-"} (30분마다 새로 읽음)</div>'
         f'</div>',
         unsafe_allow_html=True,
     )
-
-    with st.expander("🚦 거시 · 신용(HY·Single-B·CCC) · QQQ 자세히", expanded=False):
-        st.markdown(render_macro_cards_html(all_risk_indicators), unsafe_allow_html=True)
-        st.markdown(
-            f"- **QQQ 옵션이 보는 범위:** 단기 {range_text(q_s)} {until_text(q_s)} · 중장기 {range_text(q_l)} {until_text(q_l)}\n"
-            f"- **QQQ 하락 주의선:** `{q_al_lbl}` ({q_cush_txt}). 지수는 이 아래에서 다음 날 움직임이 약 33% 더 컸습니다. 브리핑 종합 분석의 조건으로만 씁니다."
-        )
+    if h_news["state"] == "down":
+        st.warning("⚠️ 뉴시스·한국경제·WSJ 기사 목록을 받지 못했습니다. 30분 뒤 다시 열어 주세요.")
+    elif not h_mine and not h_world:
+        st.info(f"ℹ️ {last_txt} 마감 뒤 나온 미국·세계 경제 주요 기사가 아직 없습니다.")
+    if h_mine:
+        st.markdown("##### 📌 관심 종목 관련")
+        st.markdown(f'<div class="stock-card">{holiday_news_html(h_mine)}</div>', unsafe_allow_html=True)
+    if h_world:
+        st.markdown("##### 🌐 시장 · 경제 주요 기사")
+        st.markdown(f'<div class="stock-card">{holiday_news_html(h_world)}</div>', unsafe_allow_html=True)
+    if h_mine or h_world:
+        st.caption("뉴시스(국제)·한국경제(증권)·WSJ(마켓) 기사 목록에서 미국·세계 경제와 관심 종목 기사만 골랐습니다. 제목만 모은 것이라 해석은 붙이지 않았습니다.")
+        with st.expander("📋 단톡방 · 메모장 복사용 휴장일 뉴스", expanded=False):
+            lines = [f"[휴장일 뉴스 브리핑] {datetime.now(KST).strftime('%m/%d %H:%M')} KST · 미국 증시 {why_closed} 휴장 (다음 개장 {kst_text(next_open_ts(), '%m/%d %H:%M')})"]
+            for head, rows in (("■ 관심 종목 관련", h_mine), ("■ 시장 · 경제", h_world)):
+                if rows:
+                    lines += ["", head] + [f"- {'[' + ','.join(r['watch']) + '] ' if r.get('watch') else ''}{r['title']} ({r['src']} {kst_text(r['ts'], '%m/%d %H:%M')})\n  {r['link']}" for r in rows]
+            lines += ["", "※ 기사 제목만 모은 것입니다. 투자 판단과 책임은 본인에게 있습니다."]
+            render_code_wrapped("\n".join(lines))
+    show_last = st.toggle(f"📊 지난 거래일({last_txt}) 마감 분석도 보기", key="holiday_show_last")
 
 
 # ==================== MENU 1: 마감 브리핑 + 신용 스프레드 정밀 분석 ====================
-if menu == "📰 브리핑":
+if menu == "📰 브리핑" and show_last:
     indices = parse_specs_from_batch(price_map, INDEX_SPECS)
     kr_markets = parse_specs_from_batch(price_map, KR_MARKET_SPECS)
     sectors = parse_sectors_from_batch(price_map)
