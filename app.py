@@ -898,18 +898,20 @@ def us_market_open(now: datetime | None = None) -> bool:
     return _is_us_trading_day(now.date()) and 570 <= now.hour * 60 + now.minute < 980
 
 
-# 옵션 자동 업데이트는 거래일마다 2번: 장 시작 전(미결제약정이 갱신된 아침 8시) · 장 마감 후(16:20). 미국 동부 시간.
-UPDATE_MARKS = ((8, 0, "장 시작 전"), (16, 20, "장 마감 후"))
+# 옵션 자동 업데이트는 거래일마다 2번. 미국 동부 시간이라 서머타임은 저절로 맞춰진다.
+# 10:15 = 15분 지연을 빼면 10:00 시세 (개장 직후 30분은 호가가 넓고 변동성이 튄다) · 16:35 = 16:15까지 거래되는 ETF 옵션의 마감값.
+UPDATE_MARKS = ((10, 15, "장 시작 45분 후"), (16, 35, "장 마감 후"))
+PRICE_CLOSE_MARK = (16, 20, "주가 마감")  # 주가는 16:00에 끝나므로 지연분만 더한다
 
 
 def last_data_change(now: datetime | None = None, close_only: bool = False) -> float:
-    """가장 최근에 지나간 업데이트 시각."""
+    """가장 최근에 지나간 옵션 업데이트 시각. close_only면 주가가 마감된 시각."""
     now = now or datetime.now(US_TZ)
     for back in range(12):
         d = now.date() - timedelta(days=back)
         if not _is_us_trading_day(d):
             continue
-        for hh, mm, _ in reversed(UPDATE_MARKS[1:] if close_only else UPDATE_MARKS):
+        for hh, mm, _ in reversed((PRICE_CLOSE_MARK,) if close_only else UPDATE_MARKS):
             t = datetime(d.year, d.month, d.day, hh, mm, tzinfo=US_TZ)
             if t <= now:
                 return t.timestamp()
@@ -1785,10 +1787,10 @@ LIVE_TAG = {"source": "최신 옵션 스캔 (Yahoo 추정 · 15분 지연)", "op
 
 
 def option_fresh(ts: float) -> bool:
-    """다시 받을 필요가 없는지. 장중엔 30분, 장이 닫혀 있으면 값이 바뀌는 시각까지."""
-    if us_market_open():
-        return time.time() - ts < OPTION_TTL_SEC
-    return ts >= last_data_change()
+    """다시 받을 필요가 없는지. 장중엔 30분, 장이 닫혀 있으면 값이 바뀌는 시각까지. 업데이트 시각 전에 받은 값은 다시 받는다."""
+    if ts < last_data_change():
+        return False
+    return not us_market_open() or time.time() - ts < OPTION_TTL_SEC
 
 
 # ---------- ① 야후 ----------
@@ -2132,7 +2134,7 @@ def make_fallback_pair(symbol: str, live_price: dict | None, last_good: tuple | 
 
 
 def options_due(tickers: list[str], price_map: dict) -> list[str]:
-    """자동 업데이트할 종목: 업데이트 시각(장 시작 전·마감 후)이 지났는데 아직 새 값이 없는 것."""
+    """자동 업데이트할 종목: 업데이트 시각(장 시작 45분 후·마감 후)이 지났는데 아직 새 값이 없는 것."""
     store = _market_store()
     if _resting("yahoo_opt") and _resting("occ"):
         return []
@@ -4925,7 +4927,7 @@ if menu == "📰 브리핑" and show_last:
 # ==================== MENU 2: 관심종목 한눈에 (커스텀 URL 북마크 지원) ====================
 elif menu == "🗺️ 관심종목":
     st.caption(
-        f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 전({mark_kst(0)})과 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다. "
+        f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 45분 후({mark_kst(0)})와 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다 (한국 시간 · 서머타임 자동 반영). 시세는 15분 지연됩니다. "
         "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 목록에 없는 종목만 검색할 때 조회합니다."
     )
     retry_syms = by_state["occ"] + not_live
@@ -5121,7 +5123,7 @@ elif menu == "🔍 종목검색":
         px = price_map.get(ticker) or price_row(ticker)
         if not px:
             opt = get_options(ticker, None, None)
-        elif listed:  # 목록 종목: 장 시작 전·마감 후에 받아 둔 값만 보여 준다. 야후 값이 없을 때 재조회를 눌러야만 다시 묻는다
+        elif listed:  # 목록 종목: 장 시작 45분 후·마감 후에 받아 둔 값만 보여 준다. 야후 값이 없을 때 재조회를 눌러야만 다시 묻는다
             opt = get_options(ticker, px["spot"], px.get("hv20"))
             if force_this and entry_state(opt) != "live":
                 opt = get_options(ticker, px["spot"], px.get("hv20"), "retry")
