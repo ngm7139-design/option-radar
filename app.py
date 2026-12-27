@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v9.0"
+APP_VERSION = "v9.1"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -847,6 +847,8 @@ PRICE_KEEP_SEC = 3600     # 장중에 조회가 막히면 이 시간까지만 �
 OPTION_TTL_SEC = 1800     # 장중에 옵션을 다시 받을 수 있는 간격
 YAHOO_REST_SEC = 600      # 야후가 막으면 쉬는 시간
 OCC_REST_SEC = 1800       # OCC가 막으면 쉬는 시간
+OCC_RETRY_SEC = 1800      # OCC 값인 목록 종목을 야후에 다시 묻는 간격
+OCC_RETRY_MAX = 3         # 업데이트 한 번마다 종목당 다시 묻는 횟수
 OPTION_KEEP_DAYS = 5      # 이전 스캔값을 보여 줄 수 있는 최대 기간
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
 OCC_URL = "https://marketdata.theocc.com/series-search"  # OCC가 스크립트용으로 안내하는 주소 (Batch Processing)
@@ -867,7 +869,7 @@ def _market_store() -> dict:
     """이 앱을 여는 모든 기기·탭이 함께 쓰는 기억 장소. 앱이 재시작되면 비워진다."""
     return {
         "px_lock": threading.RLock(), "opt_lock": threading.RLock(),
-        "px": {}, "opt": {}, "exp": {}, "chain": {}, "occ": {}, "iv": {}, "fail": {}, "rest": {},
+        "px": {}, "opt": {}, "exp": {}, "chain": {}, "occ": {}, "iv": {}, "fail": {}, "rest": {}, "again": {},
         "earn_lock": threading.RLock(), "earn": {}, "cik": {}, "est": {}, "ig": {}, "guide": {},
         "news_lock": threading.Lock(), "news": {},
         "count": {"yahoo": 0, "occ": 0, "sec": 0, "news": 0},
@@ -1986,9 +1988,32 @@ def _ask_options(symbol: str, spot: float, hv20: float | None) -> dict | None:
     return None
 
 
+def occ_retry_ok(symbol: str) -> bool:
+    """OCC 값인 종목을 야후에 자동으로 다시 물어도 되는지: 마지막으로 물은 지 30분이 지났고, 이번 업데이트에서 3번을 넘지 않았을 때."""
+    store, mark, now = _market_store(), last_data_change(), datetime.now(US_TZ)
+    e = store["opt"].get(symbol)
+    if entry_state(e) != "occ":
+        return False
+    if us_market_open(now) and mark < now.replace(hour=9, minute=30, second=0, microsecond=0).timestamp():
+        return False  # 개장 직후 값은 튀므로 장중 업데이트 시각까지 기다린다
+    a = store["again"].get(symbol) or {}
+    n, last = (a["n"], a["ts"]) if a.get("mark") == mark else (0, 0.0)
+    return n < OCC_RETRY_MAX and time.time() - max(last, e["ts"]) >= OCC_RETRY_SEC
+
+
 def get_options(symbol: str, spot: float | None, hv20: float | None, mode: str = "peek") -> dict | None:
-    """옵션 지도 한 종목. mode: peek = 저장된 것만 / need = 없거나 오래됐으면 받기 / retry = OCC 값이면 야후도 다시 시도"""
+    """옵션 지도 한 종목. mode: peek = 저장된 것만 / need = 없거나 오래됐으면 받기 / retry = OCC 값이면 야후도 다시 시도
+    / again = 자동 재시도. 야후 값을 받았을 때만 바꾸고, 못 받으면 고정해 둔 OCC 값을 그대로 둔다"""
     store = _market_store()
+    if mode == "again" and spot:
+        with store["opt_lock"]:
+            if occ_retry_ok(symbol):  # 여러 기기가 동시에 열어도 한 번만 묻도록 잠근 뒤에 다시 확인한다
+                a, mark = store["again"].get(symbol) or {}, last_data_change()
+                store["again"][symbol] = {"mark": mark, "n": (a["n"] if a.get("mark") == mark else 0) + 1, "ts": time.time()}
+                new = None if _resting("yahoo_opt") else _ask_options(symbol, spot, hv20)
+                if new and new["state"] == "live":
+                    store["opt"][symbol] = new
+        return store["opt"].get(symbol)
     if mode != "peek" and spot:
         with store["opt_lock"]:
             e = store["opt"].get(symbol)
@@ -2144,6 +2169,13 @@ def options_due(tickers: list[str], price_map: dict) -> list[str]:
         and entry_state(store["opt"].get(s)) in ("", "prev")
         and time.time() > store["fail"].get(s, 0.0)
     ]
+
+
+def occ_retry_due(tickers: list[str], price_map: dict) -> list[str]:
+    """야후가 막혀 OCC로 받은 목록 종목 중 야후에 다시 물어볼 것."""
+    if _resting("yahoo_opt"):
+        return []
+    return [s for s in dict.fromkeys(["QQQ"] + list(tickers)) if isinstance(price_map.get(s), dict) and occ_retry_ok(s)]
 
 
 def update_options(symbols: list[str], price_map: dict, mode: str, slot, title: str):
@@ -4928,7 +4960,7 @@ if menu == "📰 브리핑" and show_last:
 elif menu == "🗺️ 관심종목":
     st.caption(
         f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 45분 후({mark_kst(0)})와 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다 (한국 시간 · 서머타임 자동 반영). 시세는 15분 지연됩니다. "
-        "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 목록에 없는 종목만 검색할 때 조회합니다."
+        "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 단, 야후가 막혀 OCC로 받은 종목은 앱을 열거나 새로고침할 때 30분 간격으로 최대 3번 야후에 다시 묻습니다. 목록에 없는 종목만 검색할 때 조회합니다."
     )
     retry_syms = by_state["occ"] + not_live
     if retry_syms and not options_due(watch_tickers, price_map):
@@ -5621,3 +5653,8 @@ if menu not in ("📅 주요일정", "📊 실적"):
         due.sort(key=lambda s: not (menu == "🔍 종목검색" and s == st.session_state.active_ticker))  # 지금 보고 있는 종목부터
         update_options(due, price_map, "need", update_slot, "업데이트 시각이 지나 관심종목 옵션을 자동으로 새로 받는 중입니다")
         st.rerun()
+    again = occ_retry_due(watch_tickers, price_map)
+    if again:
+        update_options(again, price_map, "again", update_slot, "OCC로 받은 종목을 야후에서 다시 받아 보는 중입니다")
+        if any(entry_state(_market_store()["opt"].get(s)) == "live" for s in again):
+            st.rerun()
