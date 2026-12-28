@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v9.9"
+APP_VERSION = "v10.0"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -99,6 +99,7 @@ SECTOR_ETFS = {
 EVENT_CALENDAR = [
     {"date": "2026-12-28", "sess": True, "cat": "정책·이슈", "imp": "🔴 최상", "title": "미국 재개장(거래량 정상화) · 싱가포르 메가스피드 기소 예정", "tickers": "NVDA, QQQ", "check": "연휴 후 거래량 복귀 속 반도체 2차 약세 여부 및 $140·$134 방어 체크", "source": "NBC News", "url": "https://www.nbcnews.com/business/corporations/megaspeed-facing-criminal-charges-singapore-rcna616278"},
     {"date": "2026-12-28", "et": "09:30", "cat": "정책·이슈", "imp": "🔴 최상", "title": "트럼프 쿠바 공습 관련 기자회견 (마러라고)", "tickers": "전 종목, 유가", "check": "추가 공습이나 쿠바 보복 여부, 유가와 VIX 반응 확인", "source": "NBC News", "url": "https://www.nbcnews.com/world/cuba/live-blog/live-updates-us-launches-precision-strike-cuba-trump-rcna616709"},
+    {"date": "2026-12-28", "et": "10:30", "cat": "정책·이슈", "imp": "🔴 최상", "title": "트럼프 대통령 연설 (주제 미공개)", "tickers": "전 종목", "check": "쿠바·관세·반도체 수출 규제 발언과 QQQ·유가·VIX 반응 확인", "source": "Investing.com 경제 캘린더", "url": "https://kr.investing.com/economic-calendar/"},
     {"date": "2026-12-28", "et": "11:00", "cat": "정책·이슈", "imp": "🟠 상", "title": "트럼프 법안 서명식 (법안 이름 미공개)", "tickers": "NVDA, 전 종목", "check": "대중 칩법안(S.6088)인지는 확인되지 않음 — 서명 여부 뉴스 확인", "source": "대통령 일정 보도", "url": "https://conservativedailynews.com/2026/12/president-donald-trumps-schedule-for-monday-december-28-2026/"},
     {"date": "2026-12-28", "et": "11:30", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 국채 2년물 입찰", "tickers": "2년 금리, 전 종목", "check": "수요가 약하면 금리가 오를 수 있음", "source": "미 재무부", "url": "https://www.treasurydirect.gov/auctions/upcoming/"},
     {"date": "2026-12-28", "et": "13:00", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 국채 5년물 입찰", "tickers": "10년 금리, 전 종목", "check": "수요가 약하면 10년물 5%대 추가 상승 주의", "source": "미 재무부", "url": "https://www.treasurydirect.gov/auctions/upcoming/"},
@@ -115,7 +116,7 @@ EVENT_CALENDAR = [
     {"date": "2027-01-14", "cat": "금리·물가", "imp": "🟠 상", "title": "[핵심 주] 연준 단기채 매입(RMP) 1차 종료 / 한은 금통위", "tickers": "QQQ, 원/달러", "check": "연준 유동성 공급 연장 여부 및 한국 기준금리 결정", "source": "뉴욕연은 / 한국은행", "url": "https://www.newyorkfed.org/markets/opolicy/operating_policy_25"},
     {"date": "2027-01-15", "sess": True, "cat": "세금·만기", "imp": "🔴 최상", "title": "1월 정기 옵션 만기일 (월물 풋 집중)", "tickers": "QQQ, NVDA, GOOGL, ANT", "check": "1월 중순 대규모 월물 옵션 만기 — 만기 전후 흔들림 주의", "source": "Cboe", "url": "https://www.cboe.com/"},
     {"date": "2027-01-19", "sess": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)", "tickers": "ANT", "check": "네 번째 해제. 1월 하순 추가 매물 소화 및 바닥 다지기 여부 확인", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
-    {"date": "2027-01-19", "cat": "락업·실적", "imp": "🟠 상", "title": "스페이스X(SPCX) 4분기 실적 (1/19–2/9 사이 예상, 미국 날짜, 미확정)", "tickers": "SPCX", "check": "SPCX 설비투자 부담 및 의회 스타링크 조사 이슈 확인", "source": "Earnings Whispers 예상", "url": "https://earningswhispers.com/stocks/SPCX"},
+    {"date": "2027-01-19", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🟠 상", "title": "스페이스X(SPCX) 4분기 실적 (1/20–2/10 사이 예상, 미확정)", "tickers": "SPCX", "check": "SPCX 설비투자 부담 및 의회 스타링크 조사 이슈 확인", "source": "Earnings Whispers 예상", "url": "https://earningswhispers.com/stocks/SPCX"},
     {"date": "2027-01-25", "cat": "정책·이슈", "imp": "🟠 상", "title": "USTR 301조 관세 공청회 시작 (한국 포함 14개국)", "tickers": "QQQ, 전 종목", "check": "공급 과잉 관세안 공청회 — 한국 관세율 변화 여부 확인", "source": "미 연방관보", "url": "https://regulations.justia.com/regulations/fedreg/2026/12/03/2026-24555.html"},
     {"date": "2027-01-27", "et": "14:00", "kind": "FOMC", "cat": "금리·물가", "imp": "🔴 최상", "title": "미국 1월 FOMC 기준금리 결정", "tickers": "QQQ, 전 종목", "check": "추가 인상(선물 80%대 반영) vs 동결 · 3월 추가 인상 시사 여부", "source": "연준(Fed)", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"},
     {"date": "2027-01-27", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "메타(META) 4분기 실적 (예상일, 미확정)", "tickers": "META", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. FOMC 당일이라 변동성 주의", "source": "메타 IR (확정일 확인용)", "url": "https://investor.atmeta.com/"},
@@ -125,9 +126,9 @@ EVENT_CALENDAR = [
     {"date": "2027-02-02", "sess": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)", "tickers": "ANT", "check": "다섯 번째 해제. 날짜 확정 물량은 여기까지이며, 실적 후 더 큰 물량 대기 (맨 아래 '날짜 미정' 참고)", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-02-03", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "구글(GOOGL) 4분기 실적 (예상일, 미확정)", "tickers": "GOOGL", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. 앤트로픽 지분 평가이익으로 순이익과 현금이 부풀 수 있으니 영업이익과 지분 제외 실적으로 확인", "source": "알파벳 IR (확정일 확인용)", "url": "https://abc.xyz/investor/"},
     {"date": "2027-02-04", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "아마존(AMZN) 4분기 실적 (예상일, 미확정)", "tickers": "AMZN", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. 앤트로픽 지분 평가이익으로 순이익과 현금이 부풀 수 있으니 영업이익과 지분 제외 실적으로 확인", "source": "아마존 IR (확정일 확인용)", "url": "https://ir.aboutamazon.com/"},
-    {"date": "2027-02-11", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🟠 상", "title": "아리스타(ANET) 4분기 실적 (2/9–2/11 사이 예상, 미국 날짜, 미확정)", "tickers": "ANET", "check": "빅테크 AI 투자(CapEx)가 네트워크 장비 주문으로 이어지는지 확인", "source": "아리스타 IR (확정일 확인용)", "url": "https://investors.arista.com/"},
+    {"date": "2027-02-11", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🟠 상", "title": "아리스타(ANET) 4분기 실적 (2/10–2/12 사이 예상, 미확정)", "tickers": "ANET", "check": "빅테크 AI 투자(CapEx)가 네트워크 장비 주문으로 이어지는지 확인", "source": "아리스타 IR (확정일 확인용)", "url": "https://investors.arista.com/"},
     {"date": "2027-02-17", "cat": "정책·이슈", "imp": "🟠 상", "title": "해외 데이터센터 대중국 라이선스 마감", "tickers": "NVDA, ANET", "check": "해외 AI 칩 우회 규제 강도 확인", "source": "King & Spalding 해설", "url": "https://www.kslaw.com/insights/articles/bis-issues-interim-final-rule-addressing-remote-access-to-american-super-intelligence-technology"},
-    {"date": "2027-02-23", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "엔비디아(NVDA) 4분기 실적 (2/23–3/3 사이 예상, 미국 날짜, 미확정)", "tickers": "NVDA", "check": "2027년 AI 투자(CapEx) 수요와 NVDA DSO(64일) 개선 확인", "source": "엔비디아 IR (확정일 확인용)", "url": "https://investor.nvidia.com/"},
+    {"date": "2027-02-23", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "엔비디아(NVDA) 4분기 실적 (2/24–3/4 사이 예상, 미확정)", "tickers": "NVDA", "check": "2027년 AI 투자(CapEx) 수요와 NVDA DSO(64일) 개선 확인", "source": "엔비디아 IR (확정일 확인용)", "url": "https://investor.nvidia.com/"},
     {"date": "2027-03-19", "sess": True, "cat": "세금·만기", "imp": "🟠 상", "title": "1분기 대형 옵션 만기 (네 마녀의 날)", "tickers": "QQQ, ANT", "check": "QQQ $670 대형 하락 보험 만기 — 1분기 변동성 마무리 구간", "source": "Cboe", "url": "https://www.cboe.com/"},
     {"date": "2027-03-24", "et": "16:00", "after": True, "cat": "락업·실적", "imp": "🟠 상", "title": "마이크론(MU) 12–2월 실적 (예상일, 미확정)", "tickers": "MU", "check": "메모리 가격과 매출총이익률(87% 예상)이 유지되는지 확인 — 메모리 사이클이 꺾이는지 볼 자리. 투자 지분 손익이 섞이니 영업이익으로 확인", "source": "마이크론 IR (확정일 확인용)", "url": "https://investors.micron.com/"},
     {"date": "2027-04-15", "cat": "세금·만기", "imp": "🟠 상", "title": "미국 기업·개인 세금 납부 마감", "tickers": "전 종목", "check": "기업과 개인이 세금을 내며 시중 자금이 재무부로 빠지는 시기 — 단기 금리와 유동성 확인", "source": "연준 연구 노트", "url": "https://www.federalreserve.gov/econres/notes/feds-notes/fiscal-flow-volatility-and-reserves-20191216.html"},
@@ -1382,6 +1383,21 @@ def next_earn_day(symbol: str) -> tuple[str, bool]:
     return day, any(s for d, s in got if d == day)
 
 
+# 장 마감 뒤에 실적을 내는 회사: 한국에서는 다음 날 새벽이다
+AFTER_CLOSE = {"GOOGL", "GOOG", "AMZN", "META", "MSFT", "NVDA", "PLTR", "ANET", "SPCX", "MU"}
+
+
+def earn_kr(symbol: str, day: str) -> tuple[str, bool]:
+    """미국 발표일을 한국 날짜 '2/4'로. 발표가 장 마감 뒤인지 개장 전인지 모르는 종목은 '미국 2/3'과 False."""
+    d, slot = date.fromisoformat(day), "after" if symbol in AFTER_CLOSE else ""
+    live = ((_market_store()["est"].get(symbol) or {}).get("data") or {})
+    if not slot and live.get("date") == day:
+        slot = live.get("slot", "")
+    if slot == "after":
+        d += timedelta(days=1)
+    return ("" if slot else "미국 ") + f"{d.month}/{d.day}", bool(slot)
+
+
 def earn_in_range(symbol: str, r: dict) -> str:
     """실적 발표일이 이 범위의 만기 전이면 '📢 실적 2/24 예상 포함'. 만기 당일 발표는 장 마감 뒤가 많아 넣지 않는다."""
     day, sure = next_earn_day(symbol)
@@ -1389,7 +1405,7 @@ def earn_in_range(symbol: str, r: dict) -> str:
     if not day or not end or day >= end:
         return ""
     est = r.get("iv_est") or r.get("opt_state") == "hv_fallback"
-    return f"📢 실적 {int(day[5:7])}/{int(day[8:10])}{'' if sure else ' 예상'} 포함" + (" · 어림값이라 실적 반응은 빠짐" if est else "")
+    return f"📢 실적 {earn_kr(symbol, day)[0]}{'' if sure else ' 예상'} 포함" + (" · 어림값이라 실적 반응은 빠짐" if est else "")
 
 
 def earn_tag_html(text: str) -> str:
@@ -3202,7 +3218,7 @@ def make_plain_comment(symbol: str, spot: float, short_r: dict, long_r: dict) ->
     if e_day and (earn_in_range(symbol, short_r) or earn_in_range(symbol, long_r)):
         which = "단기 범위부터" if earn_in_range(symbol, short_r) else f"{until_text(long_r)} 범위에"
         est = short_r.get("iv_est") or short_r.get("opt_state") == "hv_fallback"
-        parts.append(f"다음 실적({int(e_day[5:7])}/{int(e_day[8:10])}{'' if e_sure else ' 예상'})이 {which} 들어 있어, "
+        parts.append(f"다음 실적({earn_kr(symbol, e_day)[0]}{'' if e_sure else ' 예상'})이 {which} 들어 있어, "
                      + ("이 기간에는 실적 반응이 더해질 수 있습니다. 다만 지금 범위는 어림값이라 그 반응이 빠져 있습니다." if est else "그 폭에는 실적 반응까지 포함돼 있습니다."))
     lock_r = short_r if lockup_in_range(symbol, short_r) else long_r if lockup_in_range(symbol, long_r) else None
     if lock_r:
@@ -4388,11 +4404,13 @@ def next_report(symbol: str, data: dict | None, events: list[dict], ask: bool = 
     )
     days = sorted({d for d in known[:1] + [day] if d and d >= yesterday})
     if sure and day:
-        when = f"{int(day[5:7])}/{int(day[8:10])} 발표"
+        txt, kr = earn_kr(symbol, day)
+        when = f"{txt} 발표" + (" (한국시간)" if kr else "")
     elif days:
         first, final = days[0], days[-1]
-        when = f"{int(final[5:7])}/{int(final[8:10])} 무렵" if _days_between(first, final) <= 1 else f"{int(first[5:7])}/{int(first[8:10])}–{int(final[5:7])}/{int(final[8:10])} 사이"
-        when += " (미확정)"
+        (t0, _), (t1, kr) = earn_kr(symbol, first), earn_kr(symbol, final)
+        when = f"{t1} 무렵" if _days_between(first, final) <= 1 else f"{t0}–{t1.replace('미국 ', '')} 사이"
+        when += " (한국시간, 미확정)" if kr else " (미확정)"
     else:
         when = "발표일 미정" if base or symbol in EARN_BASE else ""
     ago = next((r for r in data["rows"] if abs(_days_between(r["end"], q_end) - 365) <= 20), {})
@@ -4432,7 +4450,7 @@ def report_card_html(rep: dict, data: dict) -> str:
         cells.append({"icon": "💲", "title": "시장 예상 EPS", "value": usd_eps(eps[0]), "light": "", "sub": f"예상 범위 {usd_eps(eps[1])}–{usd_eps(eps[2])}" if eps[1] is not None and eps[2] is not None else ""})
     if guide and guide["rev"]:
         lo, hi = guide["rev"]
-        cells.append({"icon": "🏢", "title": "회사 가이던스 (매출)", "value": usd_range(lo, hi), "light": "", "sub": f"{int(guide['day'][5:7])}/{int(guide['day'][8:10])} 발표"})
+        cells.append({"icon": "🏢", "title": "회사 가이던스 (매출)", "value": usd_range(lo, hi), "light": "", "sub": f"{earn_kr(rep['symbol'], guide['day'])[0]} 발표"})
         mid = (lo + hi) / 2
         if rev[0]:
             place = "상단보다 높음" if rev[0] > hi else ("하단보다 낮음" if rev[0] < lo else "범위 안")
@@ -4453,7 +4471,7 @@ def report_card_html(rep: dict, data: dict) -> str:
             lines.append(f"📏 지난 분기 실제 매출은 가이던스 중간값보다 {abs(beats[-1]):.1f}% {'높았습니다' if beats[-1] >= 0 else '낮았습니다'}.")
     lines += [f"🏢 {m}" for m in (guide or {}).get("more", [])]
     if guide and guide.get("auto") and not guide["rev"]:
-        lines.append(f"🏢 {int(guide['day'][5:7])}/{int(guide['day'][8:10])} 발표문에서 다음 분기 매출 전망을 찾지 못했습니다. 전망을 내지 않거나 전화 회의에서만 밝히는 회사일 수 있습니다.")
+        lines.append(f"🏢 {earn_kr(rep['symbol'], guide['day'])[0]} 발표문에서 다음 분기 매출 전망을 찾지 못했습니다. 전망을 내지 않거나 전화 회의에서만 밝히는 회사일 수 있습니다.")
     if rep["past"]:
         n_up = sum(p >= 0 for p in rep["past"])
         wild = " 투자 평가손익이 섞인 숫자라 들쭉날쭉합니다." if rep["symbol"] in ("GOOGL", "GOOG", "AMZN", "META") else ""
@@ -4722,6 +4740,18 @@ def _yahoo_day(v) -> str:
         return ""
 
 
+def _yahoo_slot(e: dict, day: str) -> str:
+    """야후가 확정 발표 시각을 줄 때만 'after'(장 마감 뒤) 또는 'before'(개장 전). 예상일의 시각은 임시값일 수 있어 쓰지 않는다."""
+    v = (e.get("earningsDate") or [None])[0]
+    raw = v.get("raw") if isinstance(v, dict) else v
+    if e.get("isEarningsDateEstimate") is not False or not isinstance(raw, (int, float)) or raw <= 0 or raw % 86400 == 0:
+        return ""
+    t = datetime.fromtimestamp(raw, US_TZ)
+    if t.date().isoformat() != day:
+        return ""
+    return "after" if t.hour >= 16 else "before" if (t.hour, t.minute) < (9, 30) else ""
+
+
 def fetch_estimates(symbol: str, wait: float = 43200) -> dict | None:
     """야후의 시장 예상치. wait초(보통 12시간)에 1번만 묻고, 실패하면 전에 받은 값을 그대로 둔다. ts = 값을 받은 시각, tried = 마지막으로 물은 시각."""
     book = _market_store()["est"]
@@ -4745,7 +4775,7 @@ def fetch_estimates(symbol: str, wait: float = 43200) -> dict | None:
         ]
         e = (res.get("calendarEvents") or {}).get("earnings") or {}
         days = [d for d in map(_yahoo_day, e.get("earningsDate") or []) if d]
-        data = {"past": [p for p in past if p["act"] is not None and p["est"]], "date": days[0] if days else "", "sure": e.get("isEarningsDateEstimate") is False,
+        data = {"past": [p for p in past if p["act"] is not None and p["est"]], "date": days[0] if days else "", "sure": e.get("isEarningsDateEstimate") is False, "slot": _yahoo_slot(e, days[0]) if days else "",
                 "eps": num(e.get("earningsAverage")), "eps_lo": num(e.get("earningsLow")), "eps_hi": num(e.get("earningsHigh")),
                 "rev": num(e.get("revenueAverage")), "rev_lo": num(e.get("revenueLow")), "rev_hi": num(e.get("revenueHigh"))}
         if data["past"] or data["eps"] is not None:
@@ -5315,6 +5345,7 @@ elif menu == "🗺️ 관심종목":
         f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 45분 후({mark_kst(0)})와 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다 (한국 시간 · 서머타임 자동 반영). 시세는 15분 지연됩니다. "
         "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 단, 야후가 막혀 OCC로 받은 종목은 앱을 열거나 새로고침할 때 30분 간격으로 최대 3번 야후에 다시 묻습니다. 목록에 없는 종목만 검색할 때 조회합니다."
     )
+    st.caption("🗓️ 실적일과 락업 날짜는 한국시간입니다. 옵션 만기(예: 1/15까지)는 증권사 주문 화면과 같은 미국 날짜이고, '미국 2/3'처럼 적힌 실적일은 발표 시각을 몰라 바꾸지 못한 것입니다.")
     retry_syms = by_state["occ"] + not_live
     if retry_syms and not options_due(watch_tickers, price_map):
         if st.button(f"🔄 야후에서 다시 받아 보기 ({len(retry_syms)}종목)", use_container_width=True):
@@ -5586,12 +5617,13 @@ elif menu == "🔍 종목검색":
         e_day, e_sure = next_earn_day(ticker)
         e_in = earn_in_range(ticker, short_r) or earn_in_range(ticker, long_r)
         earn_line = (
-            f'<div style="font-size:12.5px; color:#fcd34d; font-weight:700; margin-bottom:6px;">📢 다음 실적 {int(e_day[5:7])}/{int(e_day[8:10])}{"" if e_sure else " (예상일)"}'
+            f'<div style="font-size:12.5px; color:#fcd34d; font-weight:700; margin-bottom:6px;">📢 다음 실적 {earn_kr(ticker, e_day)[0]}{"" if e_sure else " (예상일)"}'
             f'{" · 아래 " + ("단기·중장기" if earn_in_range(ticker, short_r) else "중장기") + " 예상 범위에 실적 반응이 들어 있음" if e_in else ""}</div>'
             if e_day else ""
         )
         l_in = "단기·중장기" if lockup_in_range(ticker, short_r) else "중장기" if lockup_in_range(ticker, long_r) else ""
         l_days = lockup_days(ticker)
+        date_note = "🗓️ 실적일과 락업 날짜는 한국시간입니다. 옵션 만기(예: 1/15까지)는 증권사 주문 화면과 같은 미국 날짜이고, '미국 2/3'처럼 적힌 실적일은 발표 시각을 몰라 바꾸지 못한 것입니다." if e_day or l_days else ""
         if l_days:
             l_txt = ", ".join(f"{int(d[5:7])}/{int(d[8:10])}" for d in l_days[:4]) + (" 등" if len(l_days) > 4 else "")
             earn_line += (
@@ -5626,6 +5658,8 @@ elif menu == "🔍 종목검색":
             st.info(f"🎯 **내 분할 매도 계획 ({ticker}):** {t1_txt} · {t2_txt}" + (f" | {plan.get('note', '')}" if plan.get("note") else ""))
 
         st.markdown(render_dual_channel_html(ticker, spot, short_r, long_r, plan), unsafe_allow_html=True)
+        if date_note:
+            st.caption(date_note)
 
         more_box = st.expander("🔧 자세히 보기 (급락 빈도 · 하루 움직임 · 매수·매도 검토가 · 만기별 범위)", expanded=False)
         more_box.markdown(
@@ -5669,7 +5703,7 @@ elif menu == "🔍 종목검색":
                 tr = analyze_horizon(ticker, spot, te, wide=False, listed=listed)
                 if tr:
                     tag = earn_in_range(ticker, tr)
-                    t_rows.append({"만기일": te, "남은 날": tr["dte"], "예상 범위": f"${tr['em_low']:,.1f}–${tr['em_high']:,.1f}", "±%": round(tr["em_pct"], 1), "옵션 변동성(%)": round(tr["atm_iv"], 1), "실적": "포함" if tag else "", "락업 해제": "포함" if lockup_in_range(ticker, tr) else ""})
+                    t_rows.append({"만기일(미국)": te, "남은 날": tr["dte"], "예상 범위": f"${tr['em_low']:,.1f}–${tr['em_high']:,.1f}", "±%": round(tr["em_pct"], 1), "옵션 변동성(%)": round(tr["atm_iv"], 1), "실적": "포함" if tag else "", "락업 해제": "포함" if lockup_in_range(ticker, tr) else ""})
             if t_rows:
                 more_box.dataframe(pd.DataFrame(t_rows), use_container_width=True, hide_index=True)
                 more_box.caption("실적이 포함되기 시작하는 만기부터 옵션 변동성(%)이 툭 튀는 경우가 많습니다. 그 차이가 시장이 예상하는 실적 반응의 크기입니다.")
