@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v9.3"
+APP_VERSION = "v9.4"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -3393,6 +3393,8 @@ EARN_TAGS = {
     "eps": ("EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"),
     "cfo": ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
     "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"),
+    "lease": ("FinanceLeasePrincipalPayments",),
+    "sbc": ("ShareBasedCompensation",),
     "ar": ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent"),
     "debt": ("LongTermDebtNoncurrent", "LongTermDebt"),
     "cash": ("CashCashEquivalentsAndShortTermInvestments",),
@@ -3582,6 +3584,23 @@ STAKE_NOTE = {
     "MSFT": ("2026-09-30", "순이익에는 오픈AI 지분 손익도 섞입니다 (7–9월 이익 2.7억 달러, 1년 전 손실 41억 달러)."),
     "MU": ("2026-12-03", "9–11월 순이익에 상장 지분 평가이익 15억 달러가 들어 있습니다. 회사가 이름을 밝혔는지는 확인하지 못했습니다."),
 }
+# 금융리스 원금 상환과 주식 보상(백만 달러, 최근 분기와 1년 전). 회사 공시 숫자이고, 확인하지 못한 회사는 비워 둔다
+EARN_LEASE = {
+    "GOOGL": {"2026-09-30": 1110, "2025-09-30": 92},
+    "AMZN": {"2026-09-30": 433, "2025-09-30": 351},
+    "META": {"2026-09-30": 964, "2025-09-30": 545},
+    "MSFT": {"2026-09-30": 1000, "2025-09-30": 639},
+}
+EARN_SBC = {
+    "GOOGL": {"2026-09-30": 8630, "2025-09-30": 6368},
+    "AMZN": {"2026-09-30": 5406, "2025-09-30": 4847},
+    "META": {"2026-09-30": 7363, "2025-09-30": 5556},
+    "MSFT": {"2026-09-30": 3134, "2025-09-30": 2983},
+    "NVDA": {"2026-10-25": 2088, "2025-10-26": 1654},
+    "MU": {"2026-12-03": 461, "2025-11-27": 290},
+    "PLTR": {"2026-09-30": 318.9, "2025-09-30": 172.3},
+    "ANET": {"2026-09-30": 138.1, "2025-09-30": 127.9},
+}
 EARN_TAX = {  # 분기 법인세 (백만 달러). 지분을 뺀 순이익을 어림할 때 그 분기의 실제 세율로 쓴다
     "GOOGL": {"2026-09-30": 5887, "2026-06-30": 26560, "2026-03-31": 14834, "2025-12-31": 4662, "2025-09-30": 9008},
     "AMZN": {"2026-09-30": 6180, "2026-06-30": 18199, "2026-03-31": 9560, "2025-12-31": 4946, "2025-09-30": 6910},
@@ -3685,6 +3704,7 @@ def parse_company_facts(j: dict) -> dict | None:
             "rev": mil(rev), "gp": mil(gp if gp is not None else (rev - cost if rev is not None and cost is not None else None)),
             "oi": mil(series["oi"].get(e)), "ni": mil(series["ni"].get(e)), "eps": series["eps"].get(e), "tax": mil(series["tax"].get(e)),
             "cfo": mil(cfo), "fcf": mil(cfo - capex) if cfo is not None and capex is not None else None, "ar": mil(series["ar"].get(e)), "debt": mil(series["debt"].get(e)), "cash": mil(cash_at(e)),
+            "lease": mil(series["lease"].get(e)), "sbc": mil(series["sbc"].get(e)),
         })
     name = re.sub(r"\s*/.*$", "", str(j.get("entityName") or "")).strip()
     fin = any(str(f.get("end") or "") >= ends[-1] for tag in EARN_FIN_TAGS for f in items(tag))
@@ -3742,7 +3762,7 @@ def saved_earnings(symbol: str) -> dict | None:
     b = EARN_BASE.get(symbol)
     if not b:
         return None
-    return {"name": b["name"], "rows": [{**dict(zip(EARN_COLS, r)), "tax": EARN_TAX.get(symbol, {}).get(r[0])} for r in b["rows"]], "note": b.get("note", ""), "note_end": b.get("note_end", ""), "src": "base", "filed": ""}
+    return {"name": b["name"], "rows": [{**dict(zip(EARN_COLS, r)), "tax": EARN_TAX.get(symbol, {}).get(r[0]), "lease": EARN_LEASE.get(symbol, {}).get(r[0]), "sbc": EARN_SBC.get(symbol, {}).get(r[0])} for r in b["rows"]], "note": b.get("note", ""), "note_end": b.get("note_end", ""), "src": "base", "filed": ""}
 
 
 def earnings_age(data: dict) -> int:
@@ -3905,6 +3925,42 @@ def core_card_html(symbol: str, data: dict) -> str:
         f'<table style="width:100%; border-collapse:collapse; font-size:12.5px;"><tr>{head}</tr>{body}</table>'
         + "".join(f'<div style="font-size:12.5px; color:#cbd5e1; margin-top:6px; line-height:1.5;">{html.escape(x)}</div>' for x in texts)
         + f'<div style="font-size:11px; color:#94a3b8; margin-top:6px; line-height:1.5;">{foot}</div></div>'
+    )
+
+
+def fcf_views(data: dict) -> list[tuple]:
+    """남은 현금을 리스 상환, 주식 보상까지 각각 뺀 값: (이름, 뺀 금액, 이번 분기, 1년 전). 자료가 없는 줄은 만들지 않는다."""
+    now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
+    if now.get("fcf") is None or data.get("fin"):
+        return []
+    less = lambda row, key: row["fcf"] - row[key] if row.get("fcf") is not None and row.get(key) is not None else None
+    out = [(name, now[key], less(now, key), less(ago, key))
+           for key, name in (("lease", "리스 상환까지 뺀 값"), ("sbc", "주식 보상을 뺀 값 (참고)")) if now.get(key)]
+    return [("지금 기준 (잉여현금흐름)", None, now["fcf"], ago.get("fcf"))] + out if out else []
+
+
+def fcf_card_html(data: dict) -> str:
+    views = fcf_views(data)
+    if not views:
+        return ""
+    cell = 'style="padding:5px 4px; text-align:right; border-top:1px solid rgba(148,163,184,0.25);"'
+    short = lambda v: usd_kr(v).replace(" 달러", "")
+    body = "".join(
+        f'<tr><td {cell.replace("right", "left")}>{html.escape(name)}</td><td {cell}>{short(cut)}</td><td {cell}><b>{short(v0)}</b></td><td {cell}>{short(v1)}</td></tr>'
+        for name, cut, v0, v1 in views)
+    head = "".join(f'<th style="padding:4px; text-align:{"left" if not i else "right"}; color:#94a3b8; font-weight:600;">{h}</th>' for i, h in enumerate(("기준", "뺀 금액", "이번 분기", "1년 전")))
+    now, texts = data["rows"][0], []
+    if now.get("lease"):
+        texts.append("리스 상환은 이번 분기에 실제로 갚은 원금만입니다. 새로 맺은 리스 금액은 들어 있지 않아 실제 투자 부담은 더 클 수 있습니다.")
+        if now["fcf"] >= 0 > now["fcf"] - now["lease"]:
+            texts.append("⚠️ 리스 상환까지 빼면 남은 현금이 마이너스로 바뀝니다.")
+    if now.get("sbc"):
+        texts.append("주식 보상은 현금이 나가지 않지만 주식 수가 늘어 기존 주주 몫이 줄어듭니다. 비용으로 볼지는 의견이 갈려 참고로만 보여 줍니다.")
+    return (
+        '<div class="stock-card"><div style="font-size:15px; font-weight:800; margin-bottom:6px;">🏦 남은 현금 자세히 보기</div>'
+        f'<table style="width:100%; border-collapse:collapse; font-size:12.5px;"><tr>{head}</tr>{body}</table>'
+        + "".join(f'<div style="font-size:12.5px; color:#cbd5e1; margin-top:6px; line-height:1.5;">{html.escape(x)}</div>' for x in texts)
+        + '<div style="font-size:11px; color:#94a3b8; margin-top:6px; line-height:1.5;">두 값은 지금 기준에서 각각 따로 뺀 것입니다. 종합 판정에는 넣지 않았습니다.</div></div>'
     )
 
 
@@ -4602,6 +4658,7 @@ def ask_earning_lines(symbol: str, events: list[dict]) -> list[str]:
         out.append(f"이 숫자는 {earnings_age(data)}일 전에 끝난 분기야. 더 새 실적이 나왔는지 웹에서 먼저 확인해 줘")
     out += [_plain(t) for t in a["warn"][:3] + a["notes"][:2]]
     out += [f"{t} (지분 제외는 추정치)" for t in [core_line(symbol, data)] if t]
+    out += [f"남은 현금 {name}: {usd_kr(v0)}" + (f", 1년 전 {usd_kr(v1)}" if v1 is not None else "") for name, _, v0, v1 in fcf_views(data)[1:]]
     rep = next_report(symbol, data, events, ask=False)
     if rep:
         line = report_line(rep).replace("📅 ", "")
@@ -5597,6 +5654,9 @@ elif menu == "📊 실적":
             core_card = core_card_html(pick, data)
             if core_card:
                 st.markdown(core_card, unsafe_allow_html=True)
+            fcf_card = fcf_card_html(data)
+            if fcf_card:
+                st.markdown(fcf_card, unsafe_allow_html=True)
             with st.spinner("다음 실적 자료를 확인하는 중..."):
                 rep = next_report(pick, data, cal_dated, ask=True)
             if rep:
@@ -5668,7 +5728,7 @@ elif menu == "📊 실적":
             - **⚙️ 영업이익률:** 100달러를 팔아 본업에서 몇 달러를 남겼는지입니다. 1년 전보다 1%p 이상 오르면 🟢, 1%p 이상 내리면 🔴
             - **💵 영업이익:** 본업으로 번 돈입니다. 5% 이상 늘면 🟢, 5% 이상 줄면 🔴. 투자 평가손익이 섞이는 순이익보다 본업을 잘 보여 줍니다. 버핏도 2020년 주주 서한에서 영업이익이 가장 중요하다고 썼습니다. 영업이익을 따로 내지 않는 회사는 순이익으로 봅니다.
             - **🧩 투자 지분 제외:** 구글·아마존·마이크로소프트·엔비디아·AMD·브로드컴·마이크론·세일즈포스·줌은 앤트로픽 같은 투자 지분의 평가손익이 순이익에 섞입니다. 영업이익에 그 분기 실제 세율을 적용해 본업 순이익을 어림한 값과 나란히 보여 줍니다. 구글 현금은 스페이스X 주식을 빼고 비교합니다.
-            - **🏦 남은 현금:** 번 현금에서 설비투자를 뺀 돈입니다. 마이너스면 🔴, 1년 전보다 10% 넘게 줄면 🟡
+            - **🏦 남은 현금:** 번 현금에서 설비투자를 뺀 돈입니다. 마이너스면 🔴, 1년 전보다 10% 넘게 줄면 🟡. 종목을 고르면 금융리스 원금 상환이나 주식 보상까지 뺀 값도 볼 수 있습니다. 공시에서 그 숫자를 찾지 못한 회사는 줄이 나오지 않습니다
             - **🧾 외상값 회수 기간:** 물건을 팔고 돈을 받기까지 걸리는 날짜입니다. 1년 전보다 10일 넘게 길어지면 🔴 (자료가 있는 종목만)
             - **종합 판정:** 🟢 수에서 🔴 수를 뺀 값이 3 이상(항목이 3개뿐이면 2 이상)이면 좋아지는 실적, −1 이하면 나빠지는 신호, 그 사이는 엇갈림입니다.
 
