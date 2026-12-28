@@ -3986,7 +3986,7 @@ def capex_views(data: dict) -> list[tuple]:
         return None if any(v is None for v in vals) else vals[0] - vals[1] + sum(vals[2:])
 
     out = [(name, now.get(keys[-1]) if keys else None, total(now, keys), total(ago, keys))
-           for keys, name in (((), "현금 설비투자"), (("new_fin",), "리스 포함 (새 금융리스)"), (("new_fin", "new_op"), "새 운용리스까지 (참고)"))]
+           for keys, name in (((), "현금 설비투자"), (("new_fin",), "+ 새 금융리스"), (("new_fin", "new_op"), "+ 새 운용리스 (참고)"))]
     return [v for v in out if v[2] is not None] if out[1][2] is not None else []
 
 
@@ -4000,7 +4000,7 @@ def capex_card_html(data: dict) -> str:
     body = "".join(
         f'<tr><td {cell.replace("right", "left")}>{html.escape(name)}</td><td {cell}>{short(add)}</td><td {cell}><b>{short(v0)}</b></td><td {cell}>{grow(v0, v1)}</td></tr>'
         for name, add, v0, v1 in views)
-    head = "".join(f'<th style="padding:4px; text-align:{"left" if not i else "right"}; color:#94a3b8; font-weight:600;">{h}</th>' for i, h in enumerate(("기준", "더한 금액", "이번 분기", "1년 전보다")))
+    head = "".join(f'<th style="padding:4px; text-align:{"left" if not i else "right"}; color:#94a3b8; font-weight:600; white-space:nowrap;">{h}</th>' for i, h in enumerate(("기준", "더한 금액", "합계", "1년 전보다")))
     now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
     texts = []
     if now["cfo"] > 0:
@@ -4728,7 +4728,7 @@ def ask_earning_lines(symbol: str, events: list[dict]) -> list[str]:
     elif symbol in AI_SPENDERS:
         checks, _ = spender_facts(symbol, data)
         out += ["AI 투자 부담: " + " / ".join(f"{c['title']} {c['value']}, {c['sub']}" for c in checks)] if checks else []
-        out += [f"설비투자 {name}: {usd_kr(v0)}" + (f", 1년 전 {usd_kr(v1)}" if v1 is not None else "") for name, _, v0, v1 in capex_views(data)[1:]]
+        out += [f"현금 설비투자 {name}까지 더한 값: {usd_kr(v0)}" + (f", 1년 전 {usd_kr(v1)}" if v1 is not None else "") for name, _, v0, v1 in capex_views(data)[1:]]
         out += [f"아직 시작하지 않은 리스 약속 {usd_kr(AI_LEASES[symbol])} (2026년 9월 말, 빌린 돈에는 안 잡힘)"] if symbol in AI_LEASES and datetime.now(US_TZ).date().isoformat() < AI_LEASE_UNTIL else []
     return out
 
