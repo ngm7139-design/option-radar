@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v9.1"
+APP_VERSION = "v9.2"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -117,8 +117,8 @@ EVENT_CALENDAR = [
     {"date": "2027-01-28", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 12월 PCE 물가 발표", "tickers": "QQQ, 10년 금리", "check": "11월(3.8% / 근원 3.4%) 대비 둔화 여부", "source": "미 경제분석국(BEA)", "url": "https://www.bea.gov/news/schedule"},
     {"date": "2027-02-01", "cat": "락업·실적", "imp": "🔴 최상", "title": "팔란티어(PLTR) 4분기 실적 발표 (예상일, 미확정)", "tickers": "PLTR", "check": "실적 전후 ±15% 큰 변동성 예고 — 새 계약 증가율과 다음 분기 전망 확인", "source": "Palantir IR (확정일 확인용)", "url": "https://investors.palantir.com/"},
     {"date": "2027-02-02", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)", "tickers": "ANT", "check": "다섯 번째 해제. 날짜 확정 물량은 여기까지이며, 실적 후 더 큰 물량 대기 (맨 아래 '날짜 미정' 참고)", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
-    {"date": "2027-02-03", "cat": "락업·실적", "imp": "🔴 최상", "title": "구글(GOOGL) 4분기 실적 (예상일, 미확정)", "tickers": "GOOGL", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인", "source": "알파벳 IR (확정일 확인용)", "url": "https://abc.xyz/investor/"},
-    {"date": "2027-02-04", "cat": "락업·실적", "imp": "🔴 최상", "title": "아마존(AMZN) 4분기 실적 (예상일, 미확정)", "tickers": "AMZN", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인", "source": "아마존 IR (확정일 확인용)", "url": "https://ir.aboutamazon.com/"},
+    {"date": "2027-02-03", "cat": "락업·실적", "imp": "🔴 최상", "title": "구글(GOOGL) 4분기 실적 (예상일, 미확정)", "tickers": "GOOGL", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. 앤트로픽 지분 평가이익으로 순이익과 현금이 부풀 수 있으니 영업이익과 지분 제외 실적으로 확인", "source": "알파벳 IR (확정일 확인용)", "url": "https://abc.xyz/investor/"},
+    {"date": "2027-02-04", "cat": "락업·실적", "imp": "🔴 최상", "title": "아마존(AMZN) 4분기 실적 (예상일, 미확정)", "tickers": "AMZN", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. 앤트로픽 지분 평가이익으로 순이익과 현금이 부풀 수 있으니 영업이익과 지분 제외 실적으로 확인", "source": "아마존 IR (확정일 확인용)", "url": "https://ir.aboutamazon.com/"},
     {"date": "2027-02-11", "cat": "락업·실적", "imp": "🟠 상", "title": "아리스타(ANET) 4분기 실적 (2/9–2/11 사이 예상, 미확정)", "tickers": "ANET", "check": "빅테크 AI 투자(CapEx)가 네트워크 장비 주문으로 이어지는지 확인", "source": "아리스타 IR (확정일 확인용)", "url": "https://investors.arista.com/"},
     {"date": "2027-02-17", "cat": "정책·이슈", "imp": "🟠 상", "title": "해외 데이터센터 대중국 라이선스 마감", "tickers": "NVDA, ANET", "check": "해외 AI 칩 우회 규제 강도 확인", "source": "King & Spalding 해설", "url": "https://www.kslaw.com/insights/articles/bis-issues-interim-final-rule-addressing-remote-access-to-american-super-intelligence-technology"},
     {"date": "2027-02-23", "cat": "락업·실적", "imp": "🔴 최상", "title": "엔비디아(NVDA) 4분기 실적 (2/23–3/3 사이 예상, 미확정)", "tickers": "NVDA", "check": "2027년 AI 투자(CapEx) 수요와 NVDA DSO(64일) 개선 확인", "source": "엔비디아 IR (확정일 확인용)", "url": "https://investor.nvidia.com/"},
@@ -3389,6 +3389,7 @@ EARN_TAGS = {
     "cost": ("CostOfRevenue", "CostOfGoodsAndServicesSold"),
     "oi": ("OperatingIncomeLoss",),
     "ni": ("NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"),
+    "tax": ("IncomeTaxExpenseBenefit",),
     "eps": ("EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"),
     "cfo": ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
     "capex": ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"),
@@ -3415,7 +3416,7 @@ EARN_BASE = {
         ("2025-01-26", "2025 Q4", 39331, 28723, 24034, 22091, 0.90, 16629, 15552, 23065),
         ("2024-10-27", "2025 Q3", 35082, 26156, 21869, 19309, 0.78, 17627, 16814, 17693)]},
     "GOOGL": {"name": "구글", "rows": [
-        ("2026-09-30", "2026 Q3", 127577, 76158, 40576, 26468, 2.14, 42290, -9065, None, 125102, 265098),
+        ("2026-09-30", "2026 Q3", 127577, 76158, 40576, 26468, 2.12, 42290, -9065, None, 125102, 265098),
         ("2026-06-30", "2026 Q2", 119796, 73853, 40770, 112193, 9.11, 39069, -5855, None, 98165, 242474),
         ("2026-03-31", "2026 Q1", 109896, 68625, 39696, 62578, 5.11, 45790, 10116, None, 77501, 126840),
         ("2025-12-31", "2025 Q4", 113829, 68062, 35934, 34455, 2.81, 52402, 24551, None, 46547, 126843),
@@ -3557,7 +3558,18 @@ AI_MEMORY_NOTE = "메모리는 호황과 불황을 오가는 업종이라, 실�
 # 계약은 했지만 아직 시작하지 않은 리스(백만 달러, 2026년 9월 말 분기 보고서). 장기 차입금에는 안 잡히고 자동으로 받을 수 없는 숫자다
 AI_LEASES = {"GOOGL": 130500, "AMZN": 164922, "META": 355730, "MSFT": 364600}
 AI_LEASE_UNTIL = "2027-05-01"
-AI_CASH_NOTE = {"GOOGL": ("2026-09-30", "현금·단기투자에는 당장 팔기 어려운 스페이스X 주식 752억 달러가 들어 있습니다.")}
+# ---- 투자 지분 (앤트로픽·스페이스X): 평가손익은 순이익에, 상장된 주식은 현금·단기투자에 섞여 들어간다. 본업을 보려고 따로 뺀다 ----
+STAKE_SYMS = {"GOOGL", "GOOG", "AMZN"}
+STAKE_CHECKED = "2026-09-30"  # 이 분기까지는 현금에 섞인 지분을 확인했다. 새 분기 보고서를 확인하면 아래 STAKE_CASH에 금액을 넣는다 (없으면 0)
+STAKE_CASH = {"GOOGL": {"2026-09-30": 75200, "2026-06-30": 94000}}  # 현금·단기투자에 든 스페이스X 주식 (백만 달러)
+STAKE_NOTE = {
+    "GOOGL": ("2026-09-30", "9월 말 비상장 지분 장부가는 약 1,282억 달러이고 대부분 한 회사입니다 (앤트로픽으로 추정). 이와 따로 스페이스X 주식 752억 달러가 있습니다."),
+    "AMZN": ("2026-09-30", "올해 9개월 동안 앤트로픽 우선주 평가이익이 약 628억 달러였습니다. 9월 말 장부가는 확인하지 못했습니다."),
+}
+EARN_TAX = {  # 분기 법인세 (백만 달러). 지분을 뺀 순이익을 어림할 때 그 분기의 실제 세율로 쓴다
+    "GOOGL": {"2026-09-30": 5887, "2026-06-30": 26560, "2026-03-31": 14834, "2025-12-31": 4662, "2025-09-30": 9008},
+    "AMZN": {"2026-09-30": 6180, "2026-06-30": 18199, "2026-03-31": 9560, "2025-12-31": 4946, "2025-09-30": 6910},
+}
 # 신용 스프레드 저장값 %, ago = 석 달 전 (우량채 · 하이일드 · CCC)
 IG, HY, CCC = "BAMLC0A0CM", "BAMLH0A0HYM2", "BAMLH0A3HYC"
 SPREAD_BASE = {
@@ -3652,7 +3664,7 @@ def parse_company_facts(j: dict) -> dict | None:
         rows.append({
             "end": e, "label": f"{k // 4} Q{k % 4 + 1}" if fy else "",
             "rev": mil(rev), "gp": mil(gp if gp is not None else (rev - cost if rev is not None and cost is not None else None)),
-            "oi": mil(series["oi"].get(e)), "ni": mil(series["ni"].get(e)), "eps": series["eps"].get(e),
+            "oi": mil(series["oi"].get(e)), "ni": mil(series["ni"].get(e)), "eps": series["eps"].get(e), "tax": mil(series["tax"].get(e)),
             "cfo": mil(cfo), "fcf": mil(cfo - capex) if cfo is not None and capex is not None else None, "ar": mil(series["ar"].get(e)), "debt": mil(series["debt"].get(e)), "cash": mil(cash_at(e)),
         })
     name = re.sub(r"\s*/.*$", "", str(j.get("entityName") or "")).strip()
@@ -3711,7 +3723,7 @@ def saved_earnings(symbol: str) -> dict | None:
     b = EARN_BASE.get(symbol)
     if not b:
         return None
-    return {"name": b["name"], "rows": [dict(zip(EARN_COLS, r)) for r in b["rows"]], "note": b.get("note", ""), "note_end": b.get("note_end", ""), "src": "base", "filed": ""}
+    return {"name": b["name"], "rows": [{**dict(zip(EARN_COLS, r)), "tax": EARN_TAX.get(symbol, {}).get(r[0])} for r in b["rows"]], "note": b.get("note", ""), "note_end": b.get("note_end", ""), "src": "base", "filed": ""}
 
 
 def earnings_age(data: dict) -> int:
@@ -3775,6 +3787,72 @@ def _vs_year_ago(g: float | None) -> str:
 
 def _pct_kr(g: float | None) -> str:
     return "비교 불가" if g is None else (f"{g / 100 + 1:,.0f}배" if g >= 400 else f"{g:+.0f}%")
+
+
+def _stake_key(symbol: str) -> str:
+    return "GOOGL" if symbol == "GOOG" else symbol
+
+
+def cash_without_stakes(symbol: str, row: dict) -> tuple[float | None, float, bool]:
+    """(지분을 뺀 현금·단기투자, 뺀 지분, 확인했는지). 확인하지 못한 새 분기는 공시 그대로 두고 False."""
+    cash, sym = row.get("cash"), _stake_key(symbol)
+    known = STAKE_CASH.get(sym, {}).get(row.get("end"))
+    if cash is None or known is None:
+        return cash, 0.0, cash is None or sym not in STAKE_SYMS or row["end"] <= STAKE_CHECKED
+    return cash - known, known, True
+
+
+def core_profit(symbol: str, row: dict) -> tuple[float, float | None] | None:
+    """투자 지분을 뺀 순이익과 EPS(추정) = (영업이익 + 알려진 일회성 비용) × (1 − 그 분기 실제 세율). 이자 손익도 같이 빠진다."""
+    oi, ni, tax = row.get("oi"), row.get("ni"), row.get("tax")
+    if oi is None or ni is None or tax is None or ni + tax <= 0 or not 0 <= tax / (ni + tax) <= 0.5:
+        return None  # 세율이 비정상인 분기는 어림하지 않는다
+    core = (oi + EARN_ONEOFF.get(_stake_key(symbol), {}).get(row["end"], (0,))[0]) * ni / (ni + tax)
+    return core, row["eps"] * core / ni if row.get("eps") is not None and ni > 0 else None
+
+
+def core_line(symbol: str, data: dict) -> str:
+    """한 줄 비교: 공시 순이익과 지분을 뺀 순이익의 1년 전 대비"""
+    if symbol not in STAKE_SYMS:
+        return ""
+    now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
+    c0, c1 = core_profit(symbol, now), core_profit(symbol, ago) if ago else None
+    if not c0:
+        return ""
+    vs = lambda g: f" ({_vs_year_ago(g)})" if g is not None else ""
+    return f"순이익 공시 {usd_kr(now['ni'])}{vs(_growth(now['ni'], ago.get('ni')))} → 투자 지분 제외 약 {usd_kr(c0[0])}{vs(_growth(c0[0], c1[0] if c1 else None))}"
+
+
+def core_card_html(symbol: str, data: dict) -> str:
+    """공시 그대로의 실적과 투자 지분을 뺀 실적을 분기별로 나란히"""
+    line = core_line(symbol, data)
+    if not line:
+        return ""
+    cell = 'style="padding:5px 4px; text-align:right; border-top:1px solid rgba(148,163,184,0.25);"'
+    body, once = "", False
+    for r in data["rows"][:5]:
+        c = core_profit(symbol, r)
+        if not c:
+            continue
+        star = r["end"] in EARN_ONEOFF.get(_stake_key(symbol), {})
+        once = once or star
+        eps, core_eps = ("-" if v is None else f"${v:,.2f}" for v in (r.get("eps"), c[1]))
+        body += (
+            f'<tr><td {cell.replace("right", "left")}>{html.escape(r["label"] or r["end"])}</td><td {cell}>{usd_kr(r["ni"]).replace(" 달러", "")}</td>'
+            f'<td {cell}><b>{usd_kr(c[0]).replace(" 달러", "")}{"*" if star else ""}</b></td><td {cell}>{eps}</td><td {cell}><b>{core_eps}</b></td></tr>'
+        )
+    texts = [line]
+    day, t = STAKE_NOTE.get(_stake_key(symbol), ("", ""))
+    if day == data["rows"][0]["end"]:
+        texts.append(f"투자 지분 (현금 아님): {t}")
+    foot = "지분 제외 = 영업이익에서 그 분기 실제 세율만큼 뺀 추정치. 지분 손익뿐 아니라 이자 손익도 빠지며, 증권사 예상 EPS와 바로 비교할 수 없습니다. 종합 판정은 영업이익으로 하므로 이 값과 무관합니다." + (" * 일회성 비용도 제외." if once else "")
+    head = "".join(f'<th style="padding:4px; text-align:{"left" if not i else "right"}; color:#94a3b8; font-weight:600;">{h}</th>' for i, h in enumerate(("분기", "순이익<br>공시", "순이익<br>지분 제외", "EPS<br>공시", "EPS<br>지분 제외")))
+    return (
+        '<div class="stock-card"><div style="font-size:15px; font-weight:800; margin-bottom:6px;">🧩 공시 실적 vs 투자 지분 제외 (추정)</div>'
+        f'<table style="width:100%; border-collapse:collapse; font-size:12.5px;"><tr>{head}</tr>{body}</table>'
+        + "".join(f'<div style="font-size:12.5px; color:#cbd5e1; margin-top:6px; line-height:1.5;">{html.escape(x)}</div>' for x in texts)
+        + f'<div style="font-size:11px; color:#94a3b8; margin-top:6px; line-height:1.5;">{foot}</div></div>'
+    )
 
 
 def analyze_earnings(data: dict, symbol: str = "") -> dict:
@@ -4170,13 +4248,16 @@ def credit_cells() -> list[dict]:
     ]
 
 
-def cash_cell(cash: float, debt: float, cash1: float | None, debt1: float | None) -> dict:
-    """쌓아 둔 현금이 장기 차입금보다 얼마나 많은지"""
+def cash_cell(cash: float, debt: float, cash1: float | None, debt1: float | None, stake: float = 0.0, sure: bool = True) -> dict:
+    """쌓아 둔 현금이 장기 차입금보다 얼마나 많은지. cash는 투자 지분(stake)을 뺀 값, 새 분기의 지분을 확인하지 못했으면(sure=False) 신호등을 매기지 않는다."""
+    if not sure:
+        return {"icon": "💰", "title": "현금 (단기투자 포함)", "value": usd_kr(cash), "light": "", "sub": "앤트로픽·스페이스X 주식이 섞였는지 확인 전이라 신호등 보류"}
     net, net1 = cash - debt, cash1 - debt1 if cash1 and debt1 else None
     light = "🔴" if net < 0 else ("🟡" if net1 is not None and net < net1 * 0.7 else "🟢")
     size, word = (lambda v: usd_kr(abs(v)).replace(" 달러", "")), (lambda v: "많음" if v >= 0 else "적음")
-    return {"icon": "💰", "title": "현금 (단기투자 포함)", "value": usd_kr(cash), "light": light,
-            "sub": f"빌린 돈보다 {size(net)} {word(net)}" + ("" if net1 is None else f" (1년 전 {size(net1)}{'' if word(net) == word(net1) else ' ' + word(net1)})")}
+    return {"icon": "💰", "title": "현금 (투자 지분 제외)" if stake else "현금 (단기투자 포함)", "value": usd_kr(cash), "light": light,
+            "sub": f"빌린 돈보다 {size(net)} {word(net)}" + ("" if net1 is None else f" (1년 전 {size(net1)}{'' if word(net) == word(net1) else ' ' + word(net1)})")
+            + (f" · 공시 {usd_kr(cash + stake)}에서 스페이스X {usd_kr(stake)} 제외" if stake else "")}
 
 
 def _load_light(load: float) -> str:
@@ -4219,11 +4300,15 @@ def ai_money_chain() -> dict | None:
         {"icon": "💸", "title": "설비투자 ÷ 영업현금흐름", "value": f"{load:.0f}%", "light": _load_light(load), "sub": f"1년 전 {load1:.0f}% · 100% 넘으면 번 돈으로 모자람"},
     ]
     debt, debt1 = (total(back(end, n), lambda r: r.get("debt")) for n in (0, 365))
-    cash, cash1 = (total(back(end, n), lambda r: r.get("cash")) for n in (0, 365))
+    # 현금에서 투자 지분(스페이스X 등)을 뺀다. 한 곳이라도 확인하지 못한 분기면 신호등과 빚 비교를 보류한다
+    at = lambda day: [(s, next((r for r in rows if abs(_days_between(r["end"], day)) <= 12), {})) for s, rows in zip(AI_BIG4, books)]
+    parts, parts1 = ([cash_without_stakes(s, r) for s, r in at(back(end, n))] for n in (0, 365))
+    cash, cash1 = (None if any(p[0] is None for p in ps) else sum(p[0] for p in ps) for ps in (parts, parts1))
+    stake, sure = sum(p[1] for p in parts), all(p[2] for p in parts + parts1)
     if debt and debt1:
         checks.append({"icon": "🏦", "title": "빌린 돈 (장기 차입금)", "value": usd_kr(debt), "light": _debt_light(debt / debt1), "sub": f"1년 전 {usd_kr(debt1)} ({debt / debt1:.1f}배)"})
         if cash:
-            checks.append(cash_cell(cash, debt, cash1, debt1))
+            checks.append(cash_cell(cash, debt, cash1, debt1, stake, sure))
     checks += credit_cells()
     if g < 0:
         state, say = "🔴 투자 감소", "빅테크 투자가 1년 전보다 줄었습니다. 납품 회사 매출에 부담입니다."
@@ -4231,10 +4316,9 @@ def ai_money_chain() -> dict | None:
         state, say = "🟡 투자 둔화", "투자가 늘고는 있지만 속도가 느려졌습니다. 납품 회사 매출 증가도 느려질 수 있습니다."
     elif load > 100:
         state, say = "🟠 번 돈보다 더 쓰는 투자", "투자가 빠르게 늘어 납품 회사 매출을 받쳐 줍니다. 다만 번 돈보다 더 쓰고 있어, 투자 계획이 줄거나 빌리는 값이 뛰면 납품 회사 실적이 먼저 흔들릴 수 있습니다."
-        if cash and debt:
-            say += " 네 곳을 합친 현금이 아직 빌린 돈보다 많아 **당장 위험하다는 뜻은 아닙니다**." if cash >= debt else " 네 곳을 합친 현금보다 빌린 돈이 많아, 투자를 이어 가려면 계속 빌려야 합니다."
-            same = [(s, next((r for r in rows if abs(_days_between(r["end"], end)) <= 12), {})) for s, rows in zip(AI_BIG4, books)]  # 합계와 같은 분기의 숫자
-            short = [EARN_BASE[s]["name"] for s, r in same if r.get("cash") and r.get("debt") and r["cash"] < r["debt"]]
+        if cash and debt and sure:
+            say += (" 투자 지분을 빼도" if stake and cash >= debt else "") + " 네 곳을 합친 현금이 아직 빌린 돈보다 많아 **당장 위험하다는 뜻은 아닙니다**." if cash >= debt else " 네 곳을 합친 현금보다 빌린 돈이 많아, 투자를 이어 가려면 계속 빌려야 합니다."
+            short = [EARN_BASE[s]["name"] for (s, r), p in zip(at(end), parts) if p[0] and r.get("debt") and p[0] < r["debt"]]
             if short and cash >= debt:
                 say += f" 다만 {'·'.join(short)}{'은' if (ord(short[-1][-1]) - 0xAC00) % 28 else '는'} 이미 빌린 돈이 더 많습니다."
     else:
@@ -4242,7 +4326,6 @@ def ai_money_chain() -> dict | None:
     plan = AI_PLAN["text"] if datetime.now(US_TZ).date().isoformat() < AI_PLAN["until"] else ""
     lease = f"📝 빌린 돈에 안 잡히는 약속: 계약만 하고 아직 시작하지 않은 리스가 네 곳 합쳐 약 {sum(AI_LEASES.values()) / 1e6:.0f}조 달러입니다 (2026년 9월 말)." if datetime.now(US_TZ).date().isoformat() < AI_LEASE_UNTIL else ""
     foot = f"구글·아마존·메타·마이크로소프트 합계 ({end[:4]}년 {int(end[5:7])}월에 끝난 분기) · 종목 판정에는 넣지 않은 참고 자료"
-    foot += "".join(f" · {EARN_BASE[s]['name']} {t}" for s, (day, t) in AI_CASH_NOTE.items() if day == end)
     return {"state": state, "say": say, "checks": checks, "plan": plan, "lease": lease, "foot": foot}
 
 
@@ -4277,7 +4360,8 @@ def spender_facts(symbol: str, data: dict) -> tuple[list[dict], float | None]:
     if now.get("debt") and ago.get("debt"):
         checks.append({"icon": "🏦", "title": "빌린 돈 (장기 차입금)", "value": usd_kr(now["debt"]), "light": _debt_light(now["debt"] / ago["debt"]), "sub": f"1년 전 {usd_kr(ago['debt'])} ({now['debt'] / ago['debt']:.1f}배)"})
         if now.get("cash"):
-            checks.append(cash_cell(now["cash"], now["debt"], ago.get("cash"), ago["debt"]))
+            (c0, stake, ok0), (c1, _, ok1) = cash_without_stakes(symbol, now), cash_without_stakes(symbol, ago)
+            checks.append(cash_cell(c0, now["debt"], c1, ago["debt"], stake, ok0 and ok1))
     pay = invest_payback(symbol, data)
     if pay is not None:
         peers = [(EARN_BASE[s]["name"], invest_payback(s, get_earnings(s, ask=False)[0])) for s in AI_BIG4 if s != symbol]
@@ -4293,9 +4377,8 @@ def spender_card_html(symbol: str, data: dict) -> str:
     texts = []
     if symbol in AI_LEASES and datetime.now(US_TZ).date().isoformat() < AI_LEASE_UNTIL:
         texts.append(f"📝 빌린 돈에 안 잡히는 약속: 계약만 하고 아직 시작하지 않은 리스가 **{usd_kr(AI_LEASES[symbol])}**입니다 (2026년 9월 말).")
-    day, t = AI_CASH_NOTE.get(symbol, ("", ""))
-    if day == now["end"]:
-        texts.append(f"💰 {t}")
+    if cash_without_stakes(symbol, now)[1]:
+        texts.append("💰 스페이스X 주식은 당장 팔기 어려워 현금에서 뺐습니다. 가치가 없다는 뜻은 아니라서 실제 여력은 이보다 큽니다.")
     if pay is not None:
         texts.append("🌱 투자 100달러당 늘어난 이익은 지난해 설비투자와 그 뒤 1년간 늘어난 영업이익을 견준 어림값입니다. 데이터센터는 매출이 나기까지 시간이 걸리고 감가상각이 먼저 잡혀서, 지금 낮다고 실패한 투자라는 뜻은 아닙니다. 리스로 쓰는 설비는 빠져 있습니다.")
     return chain_card_html("AI 투자 부담", "", checks, texts, "종합 판정에는 넣지 않은 참고 자료입니다.")
@@ -4465,6 +4548,7 @@ def ask_earning_lines(symbol: str, events: list[dict]) -> list[str]:
     if earnings_age(data) > EARN_STALE_DAYS:
         out.append(f"이 숫자는 {earnings_age(data)}일 전에 끝난 분기야. 더 새 실적이 나왔는지 웹에서 먼저 확인해 줘")
     out += [_plain(t) for t in a["warn"][:3] + a["notes"][:2]]
+    out += [f"{t} (지분 제외는 추정치)" for t in [core_line(symbol, data)] if t]
     rep = next_report(symbol, data, events, ask=False)
     if rep:
         line = report_line(rep).replace("📅 ", "")
@@ -5413,6 +5497,8 @@ elif menu == "📊 실적":
             soon = bool(day) and -1 <= (date.fromisoformat(day) - datetime.now(US_TZ).date()).days <= 10  # 발표가 다가온 종목만 새 예상치를 묻는다
             line = report_line(next_report(sym, data, cal_dated, ask=soon))
             note = "".join(f'<div style="font-size:12px; color:#cbd5e1; margin-top:6px; line-height:1.5;">📌 {html.escape(n)}</div>' for n in a["notes"])
+            core = core_line(sym, data)
+            note += f'<div style="font-size:12px; color:#cbd5e1; margin-top:6px; line-height:1.5;">🧩 {html.escape(core)}</div>' if core else ""
             st.markdown(
                 f'<div class="stock-card"><div class="stock-card-head"><div><span style="font-size:17px; font-weight:800;">{html.escape(sym)}</span> '
                 f'<span style="font-size:13px; color:#cbd5e1; margin-left:4px;">{html.escape(data["name"])}</span></div>'
@@ -5450,6 +5536,9 @@ elif menu == "📊 실적":
                 + "".join(f'<div style="margin-top:{8 if n else 0}px;">{md_bold_to_html(t)}</div>' for n, t in enumerate(earnings_summary(pick, data, a))) + "</div>",
                 unsafe_allow_html=True,
             )
+            core_card = core_card_html(pick, data)
+            if core_card:
+                st.markdown(core_card, unsafe_allow_html=True)
             with st.spinner("다음 실적 자료를 확인하는 중..."):
                 rep = next_report(pick, data, cal_dated, ask=True)
             if rep:
@@ -5520,6 +5609,7 @@ elif menu == "📊 실적":
             - **📦 매출:** 1년 전보다 늘면 🟢, 늘었지만 속도가 크게 느려지면 🟡, 줄면 🔴
             - **⚙️ 영업이익률:** 100달러를 팔아 본업에서 몇 달러를 남겼는지입니다. 1년 전보다 1%p 이상 오르면 🟢, 1%p 이상 내리면 🔴
             - **💵 영업이익:** 본업으로 번 돈입니다. 5% 이상 늘면 🟢, 5% 이상 줄면 🔴. 투자 평가손익이 섞이는 순이익보다 본업을 잘 보여 줍니다. 버핏도 2020년 주주 서한에서 영업이익이 가장 중요하다고 썼습니다. 영업이익을 따로 내지 않는 회사는 순이익으로 봅니다.
+            - **🧩 투자 지분 제외:** 구글과 아마존은 앤트로픽·스페이스X 지분의 평가손익이 순이익에 섞입니다. 영업이익에 그 분기 실제 세율을 적용해 본업 순이익을 어림한 값과 나란히 보여 줍니다. 현금도 스페이스X 주식을 빼고 비교합니다.
             - **🏦 남은 현금:** 번 현금에서 설비투자를 뺀 돈입니다. 마이너스면 🔴, 1년 전보다 10% 넘게 줄면 🟡
             - **🧾 외상값 회수 기간:** 물건을 팔고 돈을 받기까지 걸리는 날짜입니다. 1년 전보다 10일 넘게 길어지면 🔴 (자료가 있는 종목만)
             - **종합 판정:** 🟢 수에서 🔴 수를 뺀 값이 3 이상(항목이 3개뿐이면 2 이상)이면 좋아지는 실적, −1 이하면 나빠지는 신호, 그 사이는 엇갈림입니다.
