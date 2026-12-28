@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v9.2"
+APP_VERSION = "v9.3"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -113,7 +113,7 @@ EVENT_CALENDAR = [
     {"date": "2027-01-25", "cat": "정책·이슈", "imp": "🟠 상", "title": "USTR 301조 관세 공청회 시작 (한국 포함 14개국)", "tickers": "QQQ, 전 종목", "check": "공급 과잉 관세안 공청회 — 한국 관세율 변화 여부 확인", "source": "미 연방관보", "url": "https://regulations.justia.com/regulations/fedreg/2026/12/03/2026-24555.html"},
     {"date": "2027-01-27", "cat": "금리·물가", "imp": "🔴 최상", "title": "미국 1월 FOMC 기준금리 결정 (한국 1/28 04:00)", "tickers": "QQQ, 전 종목", "check": "추가 인상(선물 80%대 반영) vs 동결 · 3월 추가 인상 시사 여부", "source": "연준(Fed)", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"},
     {"date": "2027-01-27", "cat": "락업·실적", "imp": "🔴 최상", "title": "메타(META) 4분기 실적 (예상일, 미확정)", "tickers": "META", "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. FOMC 당일이라 변동성 주의", "source": "메타 IR (확정일 확인용)", "url": "https://investor.atmeta.com/"},
-    {"date": "2027-01-27", "cat": "락업·실적", "imp": "🔴 최상", "title": "마이크로소프트(MSFT) 10–12월 실적 (예상일, 미확정)", "tickers": "MSFT", "check": "2027년 AI 투자(CapEx) 계획 확인 — 엔비디아·아리스타 매출과 연결. 확정일은 보통 1월 초에 공지", "source": "마이크로소프트 IR (확정일 확인용)", "url": "https://www.microsoft.com/en-us/investor"},
+    {"date": "2027-01-27", "cat": "락업·실적", "imp": "🔴 최상", "title": "마이크로소프트(MSFT) 10–12월 실적 (예상일, 미확정)", "tickers": "MSFT", "check": "2027년 AI 투자(CapEx) 계획 확인 — 엔비디아·아리스타 매출과 연결. 오픈AI·앤트로픽 지분 손익이 섞이니 영업이익으로 확인. 확정일은 보통 1월 초에 공지", "source": "마이크로소프트 IR (확정일 확인용)", "url": "https://www.microsoft.com/en-us/investor"},
     {"date": "2027-01-28", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 12월 PCE 물가 발표", "tickers": "QQQ, 10년 금리", "check": "11월(3.8% / 근원 3.4%) 대비 둔화 여부", "source": "미 경제분석국(BEA)", "url": "https://www.bea.gov/news/schedule"},
     {"date": "2027-02-01", "cat": "락업·실적", "imp": "🔴 최상", "title": "팔란티어(PLTR) 4분기 실적 발표 (예상일, 미확정)", "tickers": "PLTR", "check": "실적 전후 ±15% 큰 변동성 예고 — 새 계약 증가율과 다음 분기 전망 확인", "source": "Palantir IR (확정일 확인용)", "url": "https://investors.palantir.com/"},
     {"date": "2027-02-02", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)", "tickers": "ANT", "check": "다섯 번째 해제. 날짜 확정 물량은 여기까지이며, 실적 후 더 큰 물량 대기 (맨 아래 '날짜 미정' 참고)", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
@@ -123,7 +123,7 @@ EVENT_CALENDAR = [
     {"date": "2027-02-17", "cat": "정책·이슈", "imp": "🟠 상", "title": "해외 데이터센터 대중국 라이선스 마감", "tickers": "NVDA, ANET", "check": "해외 AI 칩 우회 규제 강도 확인", "source": "King & Spalding 해설", "url": "https://www.kslaw.com/insights/articles/bis-issues-interim-final-rule-addressing-remote-access-to-american-super-intelligence-technology"},
     {"date": "2027-02-23", "cat": "락업·실적", "imp": "🔴 최상", "title": "엔비디아(NVDA) 4분기 실적 (2/23–3/3 사이 예상, 미확정)", "tickers": "NVDA", "check": "2027년 AI 투자(CapEx) 수요와 NVDA DSO(64일) 개선 확인", "source": "엔비디아 IR (확정일 확인용)", "url": "https://investor.nvidia.com/"},
     {"date": "2027-03-19", "cat": "세금·만기", "imp": "🟠 상", "title": "1분기 대형 옵션 만기 (네 마녀의 날)", "tickers": "QQQ, ANT", "check": "QQQ $670 대형 하락 보험 만기 — 1분기 변동성 마무리 구간", "source": "Cboe", "url": "https://www.cboe.com/"},
-    {"date": "2027-03-24", "cat": "락업·실적", "imp": "🟠 상", "title": "마이크론(MU) 12–2월 실적 (예상일, 미확정)", "tickers": "MU", "check": "메모리 가격과 매출총이익률(87% 예상)이 유지되는지 확인 — 메모리 사이클이 꺾이는지 볼 자리", "source": "마이크론 IR (확정일 확인용)", "url": "https://investors.micron.com/"},
+    {"date": "2027-03-24", "cat": "락업·실적", "imp": "🟠 상", "title": "마이크론(MU) 12–2월 실적 (예상일, 미확정)", "tickers": "MU", "check": "메모리 가격과 매출총이익률(87% 예상)이 유지되는지 확인 — 메모리 사이클이 꺾이는지 볼 자리. 투자 지분 손익이 섞이니 영업이익으로 확인", "source": "마이크론 IR (확정일 확인용)", "url": "https://investors.micron.com/"},
     {"date": "2027-05-17", "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 최대 30억 주 해제 시한", "tickers": "ANT", "check": "2027년 1분기 실적을 먼저 발표하면 그 2거래일 뒤로 앞당겨짐", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-07-10", "cat": "정책·이슈", "imp": "🟡 중", "title": "미·중 무역 휴전 6개월 연장 만료", "tickers": "NVDA, QQQ", "check": "부산 합의 연장 기한 (단, 희토류 유예 및 칩법안 변수 상시 주의)", "source": "미 재무부 / USTR", "url": "https://home.treasury.gov/"},
 ]
@@ -3559,16 +3559,35 @@ AI_MEMORY_NOTE = "메모리는 호황과 불황을 오가는 업종이라, 실�
 AI_LEASES = {"GOOGL": 130500, "AMZN": 164922, "META": 355730, "MSFT": 364600}
 AI_LEASE_UNTIL = "2027-05-01"
 # ---- 투자 지분 (앤트로픽·스페이스X): 평가손익은 순이익에, 상장된 주식은 현금·단기투자에 섞여 들어간다. 본업을 보려고 따로 뺀다 ----
-STAKE_SYMS = {"GOOGL", "GOOG", "AMZN"}
+STAKE_CASH_SYMS = {"GOOGL", "GOOG", "AMZN"}  # 상장 지분이 현금·단기투자에 크게 섞일 수 있는 회사
+# 앤트로픽 주식 수(백만 주). 상장 서류(최종 투자설명서 424B4, 2026-11)에 적힌 만큼이고, all=False는 그 밖의 보유량이 공개되지 않아 실제로는 더 많을 수 있는 회사
+STAKE_ANT = {
+    "AMZN": {"name": "아마존", "sh": 1920.5, "all": True, "q": "10–12월"},
+    "GOOGL": {"name": "구글", "sh": 1774.9, "all": True, "q": "10–12월"},
+    "NVDA": {"name": "엔비디아", "sh": 120.5, "all": False, "q": "11–1월"},
+    "AMD": {"name": "AMD", "sh": 30.1, "all": False, "q": "10–12월"},
+    "MSFT": {"name": "마이크로소프트", "sh": 12.0, "all": False, "q": "10–12월"},
+    "AVGO": {"name": "브로드컴", "sh": 12.0, "all": False, "q": "11–1월"},
+    "MU": {"name": "마이크론", "sh": 12.0, "all": False, "q": "9–11월부터"},
+}
+STAKE_ANT_UNTIL = "2027-06-01"  # 매도나 추가 전환으로 달라질 수 있어 이 날이 지나면 주식 수를 숨긴다
+STAKE_BOOK = {"CRM": ("세일즈포스", 5100), "ZM": ("줌", 3134.5)}  # 주식 수 대신 10월 말 장부가(백만 달러)만 알려진 회사
+STAKE_SYMS = set(STAKE_ANT) | set(STAKE_BOOK) | {"GOOG"}
 STAKE_CHECKED = "2026-09-30"  # 이 분기까지는 현금에 섞인 지분을 확인했다. 새 분기 보고서를 확인하면 아래 STAKE_CASH에 금액을 넣는다 (없으면 0)
 STAKE_CASH = {"GOOGL": {"2026-09-30": 75200, "2026-06-30": 94000}}  # 현금·단기투자에 든 스페이스X 주식 (백만 달러)
 STAKE_NOTE = {
     "GOOGL": ("2026-09-30", "9월 말 비상장 지분 장부가는 약 1,282억 달러이고 대부분 한 회사입니다 (앤트로픽으로 추정). 이와 따로 스페이스X 주식 752억 달러가 있습니다."),
-    "AMZN": ("2026-09-30", "올해 9개월 동안 앤트로픽 우선주 평가이익이 약 628억 달러였습니다. 9월 말 장부가는 확인하지 못했습니다."),
+    "AMZN": ("2026-09-30", "올해 9개월 동안 앤트로픽 우선주 평가이익이 약 628억 달러였습니다. 남은 전환사채가 분기 말마다 지분 12% 한도 안에서 주식으로 바뀌어 주식 수가 더 늘 수 있습니다."),
+    "NVDA": ("2026-10-25", "8–10월 순이익에 지분 이익 18억 달러가 들어 있습니다. 분기가 끝난 뒤 11월에 한 비상장 지분에서 127억 달러 이익이 났고(앤트로픽으로 보도됨), 이는 다음 실적에 들어갑니다."),
+    "MSFT": ("2026-09-30", "순이익에는 오픈AI 지분 손익도 섞입니다 (7–9월 이익 2.7억 달러, 1년 전 손실 41억 달러)."),
+    "MU": ("2026-12-03", "9–11월 순이익에 상장 지분 평가이익 15억 달러가 들어 있습니다. 회사가 이름을 밝혔는지는 확인하지 못했습니다."),
 }
 EARN_TAX = {  # 분기 법인세 (백만 달러). 지분을 뺀 순이익을 어림할 때 그 분기의 실제 세율로 쓴다
     "GOOGL": {"2026-09-30": 5887, "2026-06-30": 26560, "2026-03-31": 14834, "2025-12-31": 4662, "2025-09-30": 9008},
     "AMZN": {"2026-09-30": 6180, "2026-06-30": 18199, "2026-03-31": 9560, "2025-12-31": 4946, "2025-09-30": 6910},
+    "MSFT": {"2026-09-30": 9324, "2026-06-30": 8281, "2026-03-31": 7562, "2025-12-31": 9788, "2025-09-30": 6554},
+    "NVDA": {"2026-10-25": 13730, "2026-07-26": 11819, "2026-04-26": 11582, "2026-01-25": 7438, "2025-10-26": 6026},
+    "MU": {"2026-12-03": 8038, "2026-09-03": 6583, "2026-05-28": 4978, "2026-02-26": 2371, "2025-11-27": 829},
 }
 # 신용 스프레드 저장값 %, ago = 석 달 전 (우량채 · 하이일드 · CCC)
 IG, HY, CCC = "BAMLC0A0CM", "BAMLH0A0HYM2", "BAMLH0A3HYC"
@@ -3798,7 +3817,7 @@ def cash_without_stakes(symbol: str, row: dict) -> tuple[float | None, float, bo
     cash, sym = row.get("cash"), _stake_key(symbol)
     known = STAKE_CASH.get(sym, {}).get(row.get("end"))
     if cash is None or known is None:
-        return cash, 0.0, cash is None or sym not in STAKE_SYMS or row["end"] <= STAKE_CHECKED
+        return cash, 0.0, cash is None or sym not in STAKE_CASH_SYMS or row["end"] <= STAKE_CHECKED
     return cash - known, known, True
 
 
@@ -3809,6 +3828,35 @@ def core_profit(symbol: str, row: dict) -> tuple[float, float | None] | None:
         return None  # 세율이 비정상인 분기는 어림하지 않는다
     core = (oi + EARN_ONEOFF.get(_stake_key(symbol), {}).get(row["end"], (0,))[0]) * ni / (ni + tax)
     return core, row["eps"] * core / ni if row.get("eps") is not None and ni > 0 else None
+
+
+def ant_stake_text(symbol: str) -> str:
+    """앤트로픽을 얼마나 들고 있는지. 앤트로픽 주가가 이미 받아져 있으면 지금 가치도 적는다 (새로 묻지 않는다)."""
+    key = _stake_key(symbol)
+    if datetime.now(US_TZ).date().isoformat() >= STAKE_ANT_UNTIL:
+        return ""
+    if key in STAKE_BOOK:
+        return f"앤트로픽 지분 장부가 약 {usd_kr(STAKE_BOOK[key][1])} (2026년 10월 말, 외부 분석)"
+    own = STAKE_ANT.get(key)
+    if not own:
+        return ""
+    px, more = price_row("ANT"), "" if own["all"] else " 이상"
+    worth = f", 지금 주가(${px['spot']:,.2f})로 약 {usd_kr(own['sh'] * px['spot'])}{more}" if px else ""
+    return f"앤트로픽 {own['sh'] / 100:,.1f}억 주{more}{worth} (2026년 11월 상장 서류 기준)"
+
+
+def ant_holders_md() -> str:
+    """앤트로픽 지분을 가진 상장사 표"""
+    if datetime.now(US_TZ).date().isoformat() >= STAKE_ANT_UNTIL:
+        return ""
+    px = price_row("ANT")
+    out = ["| 회사 | 앤트로픽 주식 | 지금 가치 | 상장 후 주가가 처음 반영되는 분기 |", "|---|---|---|---|"]
+    for sym, own in STAKE_ANT.items():
+        more = "" if own["all"] else " 이상"
+        out.append(f"| {own['name']} ({sym}) | {own['sh'] / 100:,.1f}억 주{more} | {'약 ' + usd_kr(own['sh'] * px['spot']) + more if px else '-'} | {own['q']} |")
+    for sym, (name, book) in STAKE_BOOK.items():
+        out.append(f"| {name} ({sym}) | 확인 못함 | 10월 말 장부가 약 {usd_kr(book)} | 11–1월 |")
+    return "\n".join(out)
 
 
 def core_line(symbol: str, data: dict) -> str:
@@ -3842,9 +3890,14 @@ def core_card_html(symbol: str, data: dict) -> str:
             f'<td {cell}><b>{usd_kr(c[0]).replace(" 달러", "")}{"*" if star else ""}</b></td><td {cell}>{eps}</td><td {cell}><b>{core_eps}</b></td></tr>'
         )
     texts = [line]
+    held = ant_stake_text(symbol)
+    if held:
+        texts.append(f"투자 지분 (현금 아님): {held}")
     day, t = STAKE_NOTE.get(_stake_key(symbol), ("", ""))
     if day == data["rows"][0]["end"]:
-        texts.append(f"투자 지분 (현금 아님): {t}")
+        texts.append(t)
+    if symbol == "AVGO":
+        texts.append("브로드컴은 이자 비용이 커서, 이자까지 빼는 이 방식으로는 지분 제외 값이 실제보다 높게 나옵니다.")
     foot = "지분 제외 = 영업이익에서 그 분기 실제 세율만큼 뺀 추정치. 지분 손익뿐 아니라 이자 손익도 빠지며, 증권사 예상 EPS와 바로 비교할 수 없습니다. 종합 판정은 영업이익으로 하므로 이 값과 무관합니다." + (" * 일회성 비용도 제외." if once else "")
     head = "".join(f'<th style="padding:4px; text-align:{"left" if not i else "right"}; color:#94a3b8; font-weight:600;">{h}</th>' for i, h in enumerate(("분기", "순이익<br>공시", "순이익<br>지분 제외", "EPS<br>공시", "EPS<br>지분 제외")))
     return (
@@ -5492,6 +5545,11 @@ elif menu == "📊 실적":
             chain = ai_money_chain()
             if chain:
                 st.markdown(chain_card_html("AI 돈줄 점검", chain["state"], chain["checks"], [chain["say"], chain["lease"], chain["plan"]], chain["foot"]), unsafe_allow_html=True)
+        holders = ant_holders_md()
+        if holders:
+            with st.expander("🧩 앤트로픽 지분을 가진 상장사", expanded=False):
+                st.markdown(holders)
+                st.caption("주식 수는 앤트로픽 최종 투자설명서(2026년 11월)에 적힌 값입니다. '이상'은 그 전에 산 주식 수가 공개되지 않은 회사입니다. 평가손익은 순이익에 섞이고 영업이익에는 들어가지 않습니다. TSMC도 약 0.06억 주를 샀지만 미국 기준 분기 숫자를 내지 않아 실적 비교에서 뺐습니다.")
         for sym, data, a in results:
             day = EARN_NEXT.get(sym, {}).get("day", "")
             soon = bool(day) and -1 <= (date.fromisoformat(day) - datetime.now(US_TZ).date()).days <= 10  # 발표가 다가온 종목만 새 예상치를 묻는다
@@ -5609,7 +5667,7 @@ elif menu == "📊 실적":
             - **📦 매출:** 1년 전보다 늘면 🟢, 늘었지만 속도가 크게 느려지면 🟡, 줄면 🔴
             - **⚙️ 영업이익률:** 100달러를 팔아 본업에서 몇 달러를 남겼는지입니다. 1년 전보다 1%p 이상 오르면 🟢, 1%p 이상 내리면 🔴
             - **💵 영업이익:** 본업으로 번 돈입니다. 5% 이상 늘면 🟢, 5% 이상 줄면 🔴. 투자 평가손익이 섞이는 순이익보다 본업을 잘 보여 줍니다. 버핏도 2020년 주주 서한에서 영업이익이 가장 중요하다고 썼습니다. 영업이익을 따로 내지 않는 회사는 순이익으로 봅니다.
-            - **🧩 투자 지분 제외:** 구글과 아마존은 앤트로픽·스페이스X 지분의 평가손익이 순이익에 섞입니다. 영업이익에 그 분기 실제 세율을 적용해 본업 순이익을 어림한 값과 나란히 보여 줍니다. 현금도 스페이스X 주식을 빼고 비교합니다.
+            - **🧩 투자 지분 제외:** 구글·아마존·마이크로소프트·엔비디아·AMD·브로드컴·마이크론·세일즈포스·줌은 앤트로픽 같은 투자 지분의 평가손익이 순이익에 섞입니다. 영업이익에 그 분기 실제 세율을 적용해 본업 순이익을 어림한 값과 나란히 보여 줍니다. 구글 현금은 스페이스X 주식을 빼고 비교합니다.
             - **🏦 남은 현금:** 번 현금에서 설비투자를 뺀 돈입니다. 마이너스면 🔴, 1년 전보다 10% 넘게 줄면 🟡
             - **🧾 외상값 회수 기간:** 물건을 팔고 돈을 받기까지 걸리는 날짜입니다. 1년 전보다 10일 넘게 길어지면 🔴 (자료가 있는 종목만)
             - **종합 판정:** 🟢 수에서 🔴 수를 뺀 값이 3 이상(항목이 3개뿐이면 2 이상)이면 좋아지는 실적, −1 이하면 나빠지는 신호, 그 사이는 엇갈림입니다.
