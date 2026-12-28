@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v9.5"
+APP_VERSION = "v9.6"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -3593,7 +3593,7 @@ EARN_LEASE = {
     "META": {"2026-09-30": 964, "2025-09-30": 545},
     "MSFT": {"2026-09-30": 1000, "2025-09-30": 639},
 }
-# 그 분기에 새로 시작한 리스 자산(백만 달러): 금융리스, 운용리스. 메타 전체와 아마존 운용리스는 확인하지 못해 비워 둔다
+# 그 분기에 새로 시작한 리스 자산(백만 달러): 금융리스, 운용리스. 메타는 분기 보고서에 이 금액을 싣지 않고, 아마존 운용리스는 확인하지 못해 비워 둔다
 EARN_NEW_FIN = {
     "GOOGL": {"2026-09-30": 2085, "2025-09-30": 383},
     "AMZN": {"2026-09-30": 1472, "2025-09-30": 977},
@@ -3603,6 +3603,7 @@ EARN_NEW_OP = {
     "GOOGL": {"2026-09-30": 3263, "2025-09-30": 1061},
     "MSFT": {"2026-09-30": 6523, "2025-09-30": 1417},
 }
+CAPEX_NOTE = {"META": ("2026-09-30", "받았지만 아직 대금을 내지 않은 설비가 9월 말 211억 달러입니다 (1년 전 91억 달러). 위 숫자에는 없고, 앞으로 현금으로 나갈 돈입니다.")}
 EARN_SBC = {
     "GOOGL": {"2026-09-30": 8630, "2025-09-30": 6368},
     "AMZN": {"2026-09-30": 5406, "2025-09-30": 4847},
@@ -3978,7 +3979,7 @@ def fcf_card_html(data: dict) -> str:
 
 
 def capex_views(data: dict) -> list[tuple]:
-    """설비투자를 현금 → 새 금융리스 포함 → 새 운용리스까지 포함으로 넓혀 본 값: (이름, 더한 금액, 이번 분기, 1년 전). 금융리스 자료가 없으면 만들지 않는다."""
+    """설비투자를 현금 → 새 금융리스 포함 → 새 운용리스까지 포함으로 넓혀 본 값: (이름, 더한 금액, 이번 분기, 1년 전). 새 금융리스를 공개하지 않는 회사는 갚은 리스 원금을 대신 더한다."""
     now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
 
     def total(row: dict, keys: tuple) -> float | None:
@@ -3987,10 +3988,12 @@ def capex_views(data: dict) -> list[tuple]:
 
     out = [(name, now.get(keys[-1]) if keys else None, total(now, keys), total(ago, keys))
            for keys, name in (((), "현금 설비투자"), (("new_fin",), "+ 새 금융리스"), (("new_fin", "new_op"), "+ 새 운용리스 (참고)"))]
+    if out[1][2] is None:
+        out = [out[0], ("+ 갚은 리스 원금", now.get("lease"), total(now, ("lease",)), total(ago, ("lease",)))]
     return [v for v in out if v[2] is not None] if out[1][2] is not None else []
 
 
-def capex_card_html(data: dict) -> str:
+def capex_card_html(data: dict, symbol: str = "") -> str:
     views = capex_views(data)
     if not views:
         return ""
@@ -4002,17 +4005,23 @@ def capex_card_html(data: dict) -> str:
         for name, add, v0, v1 in views)
     head = "".join(f'<th style="padding:4px; text-align:{"left" if not i else "right"}; color:#94a3b8; font-weight:600; white-space:nowrap;">{h}</th>' for i, h in enumerate(("기준", "더한 금액", "합계", "1년 전보다")))
     now, ago = data["rows"][0], _year_ago(data["rows"], 0) or {}
-    texts = []
+    texts, paid = [], now.get("new_fin") is None  # paid: 새 리스 금액이 없어 갚은 원금으로 대신한 경우
     if now["cfo"] > 0:
         old = f" (1년 전 {views[1][3] / ago['cfo'] * 100:.0f}%)" if views[1][3] is not None and ago["cfo"] > 0 else ""
-        texts.append(f"영업현금흐름과 견주면 현금 설비투자는 {views[0][2] / now['cfo'] * 100:.0f}%, 리스까지 넣으면 {views[1][2] / now['cfo'] * 100:.0f}%{old}입니다. 리스는 지금 한꺼번에 내는 돈이 아니라 앞으로 나눠 갚을 돈입니다.")
+        texts.append(f"영업현금흐름과 견주면 현금 설비투자는 {views[0][2] / now['cfo'] * 100:.0f}%, 리스까지 넣으면 {views[1][2] / now['cfo'] * 100:.0f}%{old}입니다." + ("" if paid else " 리스는 지금 한꺼번에 내는 돈이 아니라 앞으로 나눠 갚을 돈입니다."))
+    if paid:
+        texts.append("이 회사는 새로 시작한 리스 금액을 찾을 수 없어, 이번 분기에 갚은 리스 원금을 대신 더했습니다. 새 리스를 더한 다른 회사 표와 바로 비교할 수 없고, 실제 투자 부담은 이보다 클 수 있습니다.")
+    day, t = CAPEX_NOTE.get(symbol, ("", ""))
+    if day == now["end"]:
+        texts.append(t)
     if len(views) == 3 and ago.get("new_fin") is not None and ago.get("new_op") is not None and now["new_fin"] < ago["new_fin"] and now["new_op"] > ago["new_op"]:
         texts.append("새 금융리스는 줄고 새 운용리스는 늘었습니다. 금융리스만 보면 투자가 실제보다 덜 늘어난 것처럼 보일 수 있어 운용리스까지 넣은 줄도 같이 보세요.")
+    foot = "그 분기에 낸 현금 설비투자에 갚은 금융리스 원금을 더한 값입니다." if paid else "그 분기에 낸 현금 설비투자에 새로 시작한 리스를 더한 어림값입니다. 회사가 발표하는 설비투자는 대금을 내는 시점이 달라 이 값과 다를 수 있습니다. 운용리스에는 사무실·매장도 섞입니다."
     return (
-        '<div class="stock-card"><div style="font-size:15px; font-weight:800; margin-bottom:6px;">🏗️ 리스 포함 설비투자</div>'
+        f'<div class="stock-card"><div style="font-size:15px; font-weight:800; margin-bottom:6px;">🏗️ {"설비투자 (리스 상환 포함)" if paid else "리스 포함 설비투자"}</div>'
         f'<table style="width:100%; border-collapse:collapse; font-size:12.5px;"><tr>{head}</tr>{body}</table>'
         + "".join(f'<div style="font-size:12.5px; color:#cbd5e1; margin-top:6px; line-height:1.5;">{html.escape(x)}</div>' for x in texts)
-        + '<div style="font-size:11px; color:#94a3b8; margin-top:6px; line-height:1.5;">그 분기에 낸 현금 설비투자에 새로 시작한 리스를 더한 어림값입니다. 회사가 발표하는 설비투자는 대금을 내는 시점이 달라 이 값과 다를 수 있습니다. 운용리스에는 사무실·매장도 섞입니다. 종합 판정에는 넣지 않았습니다.</div></div>'
+        + f'<div style="font-size:11px; color:#94a3b8; margin-top:6px; line-height:1.5;">{foot} 종합 판정에는 넣지 않았습니다.</div></div>'
     )
 
 
@@ -5726,7 +5735,7 @@ elif menu == "📊 실적":
                 card = spender_card_html(pick, data)
                 if card:
                     st.markdown(card, unsafe_allow_html=True)
-                capex_card = capex_card_html(data)
+                capex_card = capex_card_html(data, pick)
                 if capex_card:
                     st.markdown(capex_card, unsafe_allow_html=True)
             st.plotly_chart(build_earnings_chart(data, a["by_ni"]), use_container_width=True, config={"displayModeBar": False})
@@ -5795,7 +5804,7 @@ elif menu == "📊 실적":
             **🔗 AI 돈줄**
             - 빅테크의 설비투자가 엔비디아·아리스타·마이크론 같은 납품 회사의 매출이 됩니다. 그래서 투자 속도, 번 돈으로 되는지, 빌린 돈과 쌓아 둔 현금, 빌리는 값을 차례로 봅니다.
             - **설비투자 ÷ 영업현금흐름:** 100%를 넘으면 본업으로 번 현금보다 투자에 더 썼다는 뜻입니다. 모자란 돈은 빌리거나 쌓아 둔 현금으로 채웁니다.
-            - **리스 포함 설비투자:** 현금으로 산 설비에 그 분기 새로 시작한 금융리스를 더한 어림값입니다. 투자를 크게 하는 회사를 고르면 나옵니다. 메타는 저장된 숫자가 없어, SEC에서 새로 받았을 때 그 항목이 있으면 나옵니다.
+            - **리스 포함 설비투자:** 현금으로 산 설비에 그 분기 새로 시작한 금융리스를 더한 어림값입니다. 투자를 크게 하는 회사를 고르면 나옵니다. 메타는 분기 보고서에 새 리스 금액을 싣지 않아, 회사가 발표하는 기준대로 갚은 리스 원금을 더한 값을 대신 보여 줍니다. 그래서 4곳 합계는 내지 않습니다.
             - **엔비디아와 빅테크 투자:** 엔비디아의 1년 매출은 2025년 여름부터 네 곳 설비투자의 57–59% 크기를 유지했습니다. 마이크론은 증가율이 같이 오르내렸습니다(2012년 이후 상관 0.61). 투자를 1–2분기 앞당겨 견줘도 더 잘 맞지 않아, 투자액이 다음 실적을 미리 알려 주지는 않습니다. 그래서 종목 판정에는 넣지 않았습니다.
             - **빌린 돈:** 부채비율 대신 장기 차입금을 봅니다. 구글은 1년 새 장기 차입금이 5.8배가 됐는데 부채비율은 39%에서 48%로만 바뀌었습니다. 리스, 구매 약정, 별도 회사를 통한 빚은 여기에 들어 있지 않아 실제 부담은 더 큽니다.
             - **빌리는 값:** 빅테크 쪽은 우량채 스프레드로, 신용이 약한 AI 클라우드 회사 쪽은 하이일드·CCC 스프레드로 봅니다. 하이일드·CCC 기준은 브리핑 탭과 같습니다.
