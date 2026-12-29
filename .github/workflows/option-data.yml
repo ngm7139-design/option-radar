@@ -9,11 +9,14 @@ on:
     - cron: "17 22 * * 1-5"
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
     paths: [tools/collect_options.py, .github/workflows/option-data.yml]
 
 permissions:
   contents: write
+
+env:
+  BOX: ${{ github.ref_name == 'main' && 'option-data' || 'option-data-test' }}  # 수정 중인 브랜치에서 돌면 시험용 자리에 저장한다
 
 concurrency:
   group: option-data
@@ -33,14 +36,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch --depth 1 origin option-data; then
-            git worktree add -B option-data data FETCH_HEAD
+          if git fetch --depth 1 origin "$BOX"; then
+            git worktree add -B "$BOX" data FETCH_HEAD
           else
-            git worktree add --orphan -b option-data data
+            git worktree add --orphan -b "$BOX" data
           fi
       - run: python tools/collect_options.py data
       - name: 저장
         run: |
           cd data
           git add -A
-          git diff --cached --quiet || { git commit -q -m "옵션 저장 $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')"; git push origin option-data; }
+          git diff --cached --quiet || { git commit -q -m "옵션 저장 $(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')"; git push origin "$BOX"; }
