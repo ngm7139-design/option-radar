@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.6"
+APP_VERSION = "v10.7"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -1387,7 +1387,7 @@ def next_earn_day(symbol: str) -> tuple[str, bool]:
             got.append((e["date"], "예상" not in title and "미확정" not in title))
     if not got:
         return "", False
-    day = min(d for d, _ in got)
+    day = min([d for d, s in got if s] or [d for d, _ in got])  # 확정된 날짜가 있으면 예상일보다 먼저 쓴다
     return day, any(s for d, s in got if d == day)
 
 
@@ -2161,7 +2161,30 @@ def pile_tops(t: pd.DataFrame, side: str, n: int) -> list[tuple[float, int]]:
     return [(float(a), int(b)) for a, b in t.nlargest(n, side)[["strike", side]].itertuples(index=False) if b > 0]
 
 
-def piles_html(rows: list[dict], spot: float) -> str:
+def pile_earn_html(symbol: str, rows: list[dict]) -> tuple[int, str]:
+    """만기 표에 끼워 넣을 실적 발표 줄과 자리(몇 번째 만기 앞). 표의 만기 안에 실적이 없으면 (-1, '')."""
+    day, sure = next_earn_day(symbol)
+    if not day:
+        return -1, ""
+    kr, known = earn_kr(symbol, day)
+    live = ((_market_store()["est"].get(symbol) or {}).get("data") or {})
+    after = symbol in AFTER_CLOSE or (known and live.get("slot") == "after")
+    at = next((i for i, x in enumerate(rows) if x["expiry"] > day or (x["expiry"] == day and not after)), -1)  # 장 마감 뒤 발표면 그날 만기는 실적 전에 끝난다
+    if at < 0:
+        return -1, ""
+    d = date.fromisoformat(day)
+    us = f"미국 {d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
+    when = f"한국 {kr} 새벽 · {us} 장 마감 뒤" if after else f"한국 {kr} · {us} 개장 전" if known else f"{us} · 발표 시각 미확인"
+    gap = "장 마감 뒤 실적이라 이날 끝나는 월·수 만기는 만들지 않습니다. " if sure and after and d.weekday() in (0, 2) and all(x["expiry"] != day for x in rows) and any(date.fromisoformat(x["expiry"]).weekday() in (0, 2) for x in rows) else ""
+    edge, bg, col = ("solid #38bdf8", "rgba(56,189,248,0.14)", "#7dd3fc") if sure else ("dashed #64748b", "transparent", "#cbd5e1")
+    return at, (
+        f'<div style="padding:8px 10px; margin:8px 0; border:1px {edge}; border-radius:8px; background:{bg}; font-size:13px; line-height:1.55;">'
+        f'<div style="display:flex; justify-content:space-between; font-weight:700; color:{col};"><span>📢 실적 발표</span><span>{"확정" if sure else "예상일"}</span></div>'
+        f'<div>{when}</div><div style="color:#94a3b8; font-size:12px;">{gap}아래 만기부터 실적 반응이 들어갑니다.</div></div>'
+    )
+
+
+def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, "")) -> str:
     count = lambda n: f"{n / 10000:,.1f}만" if n >= 10000 else f"{n:,}"
     day_txt = lambda d: f"{d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
 
@@ -2196,7 +2219,7 @@ def piles_html(rows: list[dict], spot: float) -> str:
             f'<div style="display:flex; height:6px; border-radius:3px; overflow:hidden; margin:6px 0;"><div style="width:{c}%; background:#22c55e;"></div><div style="width:{100 - c}%; background:#ef4444;"></div></div>'
             f'<div style="display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; line-height:1.6;"><div style="{wide}">{tops[0]}</div><div style="{wide}">{tops[1]}</div></div></div>'
         )
-    part = lambda name, near: (lambda body: f'<div style="font-size:12.5px; color:#cbd5e1; font-weight:700; margin:10px 0 6px;">{name}</div>{body}' if body else "")("".join(one(r) for r in rows if r["near"] == near))
+    part = lambda name, near: (lambda body: f'<div style="font-size:12.5px; color:#cbd5e1; font-weight:700; margin:10px 0 6px;">{name}</div>{body}' if body else "")("".join((earn[1] if i == earn[0] else "") + one(r) for i, r in enumerate(rows) if r["near"] == near))
     return "<div>" + part("📅 가까운 만기 (날짜순)", True) + part("📦 그 뒤로 많이 쌓인 만기", False) + "</div>"
 
 
@@ -5863,9 +5886,12 @@ elif menu == "🔍 종목검색":
 
     if spot is not None and price_ok and opt_state != "none":
         piles, pile_src = expiry_piles(ticker)
+        p_day, p_sure = next_earn_day(ticker)
+        if piles and not p_sure and not (ticker in INDEX_ETFS or ticker in EARN_ETFS or ticker in LEVERAGED) and (not p_day or (date.fromisoformat(p_day) - datetime.now(US_TZ).date()).days <= 40):
+            fetch_estimates(ticker)  # 발표가 가까운데 아직 예상일이면 확정됐는지 묻는다 (12시간에 1번)
         if piles:
             with pile_box.expander("📦 만기별 콜·풋 우세와 가장 많이 쌓인 가격", expanded=True):
-                st.markdown(piles_html(piles, spot), unsafe_allow_html=True)
+                st.markdown(piles_html(piles, spot, pile_earn_html(ticker, piles)), unsafe_allow_html=True)
                 st.caption(
                     ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "만기는 미국 날짜입니다. QQQ는 매 거래일, 개별 종목은 보통 금요일이고 일부 대형주는 월·수요일에도 만기가 있습니다. ")
                     + "괄호는 지금 주가와의 거리와 계약 수(미결제약정)이고, 하루 한 번 바뀝니다. 주가에서 너무 먼 가격(1주 안 만기 20%, 그 밖 40% 초과)은 비율과 순위에서 뺐습니다. "
