@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.4"
+APP_VERSION = "v10.5"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -868,7 +868,8 @@ OPTION_TTL_SEC = 1800     # 장중에 옵션을 다시 받을 수 있는 간격
 YAHOO_REST_SEC = 600      # 야후가 막으면 쉬는 시간
 OCC_REST_SEC = 1800       # OCC가 막으면 쉬는 시간
 OCC_RETRY_SEC = 1800      # OCC 값인 목록 종목을 야후에 다시 묻는 간격
-PILE_ROWS = 6             # 만기별 콜·풋 표에 보여 줄 만기 수
+PILE_NEAR = 5             # 만기별 콜·풋 표: 가까운 만기를 날짜순으로 몇 개까지
+PILE_FAR = 3              # 그 뒤로 많이 쌓인 만기 몇 개
 PILE_MAX_DTE = 200        # 이 날수 안의 만기만 본다
 OCC_RETRY_MAX = 3         # 업데이트 한 번마다 종목당 다시 묻는 횟수
 OPTION_KEEP_DAYS = 5      # 이전 스캔값을 보여 줄 수 있는 최대 기간
@@ -2115,13 +2116,15 @@ def expiry_piles(symbol: str) -> tuple[list[dict], str]:
     if df is not None:
         near = df[(df["expiry"] >= first) & (df["expiry"] <= (now.date() + timedelta(days=PILE_MAX_DTE)).isoformat())]
         total = near.assign(n=near["c_oi"] + near["p_oi"]).groupby("expiry")["n"].sum()
-        days = sorted(e for e in total.index if total[e] > 0)
-        soon = this_week(days, now.date())
-        keep = soon + [e for e in mine if e in total.index and e not in soon]
-        keep += [e for e in total.sort_values(ascending=False).index if e not in keep][:max(PILE_ROWS - len(keep), 0)]
+        days = main_expiries(sorted(e for e in total.index if total[e] > 0))
+        keep = days[:PILE_NEAR]
+        far = [e for e in total.sort_values(ascending=False).index if e in days and e not in keep]
+        keep = keep + ([e for e in mine if e in far] + [e for e in far if e not in mine])[:PILE_FAR]
         tables, src = {e: near[near["expiry"] == e] for e in keep}, "occ"
     else:
-        for e in this_week([x for x in chains.get("exps", []) if x >= first], now.date())[:3]:  # 이번 주 만기는 야후에서라도 받는다
+        days = main_expiries([x for x in chains.get("exps", []) if x >= first])
+        mine = {e: t for e, t in mine.items() if e in days or not days}
+        for e in this_week(days, now.date())[:3]:  # 이번 주 만기는 야후에서라도 받는다
             if e not in mine and why != "none" and not _resting("yahoo_opt"):
                 got, y_why = _yahoo_chain(symbol, e, listed=True)
                 if got:
@@ -2135,44 +2138,77 @@ def expiry_piles(symbol: str) -> tuple[list[dict], str]:
         c, p = float(t["c_oi"].sum()), float(t["p_oi"].sum())
         if c + p <= 0:
             continue
-        top = {k: [(float(a), int(b)) for a, b in t.nlargest(3, k)[["strike", k]].itertuples(index=False) if b > 0] for k in ("c_oi", "p_oi")}
-        rows.append({"expiry": e, "c": int(c), "p": int(p), "share": c / (c + p) * 100, "top_c": top["c_oi"], "top_p": top["p_oi"]})
+        rows.append({"expiry": e, "table": t})
     soon = this_week([x["expiry"] for x in rows], now.date())
-    for x in rows:
-        x["soon"], x["left"] = x["expiry"] in soon, (date.fromisoformat(x["expiry"]) - now.date()).days
+    for n, x in enumerate(rows):
+        day = date.fromisoformat(x["expiry"])
+        x["left"] = (day - now.date()).days
+        x["near"] = src == "occ" and n < PILE_NEAR or x["expiry"] in soon
+        x["last"] = x["expiry"] == soon[-1] and day.isocalendar()[:2] == now.date().isocalendar()[:2]  # 이번 주 마지막 만기 (휴장이면 목요일)
     return rows, src
 
 
+def main_expiries(days: list[str]) -> list[str]:
+    """QQQ처럼 거의 매일 만기가 있으면 그대로, 나머지 종목은 그 주의 마지막 만기(보통 금요일)만 남긴다."""
+    if not days:
+        return []
+    two_weeks = (date.fromisoformat(days[0]) + timedelta(days=13)).isoformat()
+    if sum(e <= two_weeks for e in days) >= 8:  # 월·수·금이면 2주에 6–7개, 매일이면 휴장이 끼어도 8개 이상
+        return days
+    return sorted({date.fromisoformat(e).isocalendar()[:2]: e for e in days}.values())
+
+
 def this_week(days: list[str], today) -> list[str]:
-    """이번 주에 끝나는 만기 전부. 주말이거나 이번 주 만기가 다 지났으면 가장 가까운 만기 하나."""
-    end = (today + timedelta(days=6 - today.weekday())).isoformat()
-    return [e for e in days if e <= end] or days[:1]
+    """이번 주에 끝나는 만기 전부. 이번 주 만기가 다 지났으면 가장 가까운 다음 만기가 있는 주의 만기 전부."""
+    if not days:
+        return []
+    first = date.fromisoformat(days[0])
+    end = (max(first, today) + timedelta(days=6 - max(first, today).weekday())).isoformat()
+    return [e for e in days if e <= end]
+
+
+def pile_tops(t: pd.DataFrame, side: str, n: int) -> list[tuple[float, int]]:
+    """가장 많이 쌓인 가격 n개."""
+    return [(float(a), int(b)) for a, b in t.nlargest(n, side)[["strike", side]].itertuples(index=False) if b > 0]
 
 
 def piles_html(rows: list[dict], spot: float) -> str:
     count = lambda n: f"{n / 10000:,.1f}만" if n >= 10000 else f"{n:,}"
+    day_txt = lambda d: f"{d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
 
     def where(tops, name, color, many):
         if not tops:
             return f'<span style="color:#94a3b8;">{name} 없음</span>'
-        cell = lambda k, n: f'<b style="color:{color};">${k:,.10g}</b> <span style="color:#94a3b8;">({(k / spot - 1) * 100:+.0f}% · {count(n)})</span>'
+        cell = lambda k, n: f'<b style="color:{color};">${k:,.10g}</b> <span style="color:#94a3b8;">({f"{(k / spot - 1) * 100:+.0f}%".replace("-0%", "0%").replace("+0%", "0%")} · {count(n)})</span>'
         if not many:
             return f'<span style="color:{color};">{name}</span> ' + cell(*tops[0])
         return f'<div style="color:{color}; font-weight:700; margin-bottom:2px;">{name} 많은 가격</div>' + "".join(f"<div>{i}. {cell(k, n)}</div>" for i, (k, n) in enumerate(tops, 1))
-    out = []
-    for r in rows:
-        c = round(r["share"])
+
+    def one(r) -> str:
+        big = r["near"]
+        day, reach = date.fromisoformat(r["expiry"]), 0.20 if r["left"] <= 7 else 0.40
+        near = r["table"][(r["table"]["strike"] - spot).abs() <= spot * reach]  # 주가에서 너무 먼 가격은 만기까지 닿을 일이 거의 없어 비율과 순위에서 뺀다
+        n_c, n_p = float(near["c_oi"].sum()), float(near["p_oi"].sum())
+        if n_c + n_p <= 0:
+            return ""
+        c = round(n_c / (n_c + n_p) * 100)
         who, col = ("비슷함", "#cbd5e1") if 45 <= c <= 55 else (f"콜 우세 {c}%", "#4ade80") if c > 55 else (f"풋 우세 {100 - c}%", "#f87171")
-        e, wide = r["expiry"], "flex:1 1 40%;" if r["soon"] else ""
         left = "오늘" if r["left"] == 0 else f"{r['left']}일 남음"
-        tag = f' <span style="color:#fbbf24; font-size:12px;">⏰ {left}</span>' if r["soon"] else f' <span style="color:#94a3b8; font-size:12px; font-weight:400;">{left}</span>'
-        out.append(
-            ('<div style="padding:10px; margin-bottom:8px; border:1px solid #f59e0b; border-radius:8px; background:rgba(245,158,11,0.10);">' if r["soon"] else '<div style="padding:9px 0; border-top:1px solid #334155;">') +
-            f'<div style="display:flex; justify-content:space-between; font-size:14px; font-weight:700;"><span>{int(e[5:7])}/{int(e[8:10])} 만기{tag}</span><span style="color:{col};">{who}</span></div>'
+        tops = [where(pile_tops(near, k, 3 if big else 1), name, color, big) for k, name, color in (("c_oi", "콜", "#4ade80"), ("p_oi", "풋", "#f87171"))]
+        shut = datetime(day.year, day.month, day.day, 16, tzinfo=US_TZ).astimezone(KST)
+        shut_txt = f"한국 {day_txt(shut)} {shut:%H:%M} 마감"
+        head = f'<div style="font-size:12px; color:#fbbf24; font-weight:700; margin-bottom:3px;">⏰ 이번 주 마지막 만기 <span style="color:#cbd5e1; font-weight:400;">· {shut_txt}</span></div>' if r["last"] else ""
+        tag = f' <span style="color:#94a3b8; font-size:12px; font-weight:400;">{left}' + (f" · {shut_txt}" if big and not r["last"] else "") + "</span>"
+        box = "padding:10px; margin-bottom:8px; border:1px solid #f59e0b; border-radius:8px; background:rgba(245,158,11,0.10);" if r["last"] else "padding:9px 0; border-top:1px solid #334155;"
+        wide = "flex:1 1 40%;" if big else ""
+        return (
+            f'<div style="{box}">{head}'
+            f'<div style="display:flex; justify-content:space-between; font-size:14px; font-weight:700;"><span>{day_txt(day)}{tag}</span><span style="color:{col}; white-space:nowrap;">{who}</span></div>'
             f'<div style="display:flex; height:6px; border-radius:3px; overflow:hidden; margin:6px 0;"><div style="width:{c}%; background:#22c55e;"></div><div style="width:{100 - c}%; background:#ef4444;"></div></div>'
-            f'<div style="display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; line-height:1.6;"><div style="{wide}">{where(r["top_c"], "콜", "#4ade80", r["soon"])}</div><div style="{wide}">{where(r["top_p"], "풋", "#f87171", r["soon"])}</div></div></div>'
+            f'<div style="display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; line-height:1.6;"><div style="{wide}">{tops[0]}</div><div style="{wide}">{tops[1]}</div></div></div>'
         )
-    return '<div>' + "".join(out) + "</div>"
+    part = lambda name, near: (lambda body: f'<div style="font-size:12.5px; color:#cbd5e1; font-weight:700; margin:10px 0 6px;">{name}</div>{body}' if body else "")("".join(one(r) for r in rows if r["near"] == near))
+    return "<div>" + part("📅 가까운 만기 (날짜순)", True) + part("📦 그 뒤로 많이 쌓인 만기", False) + "</div>"
 
 
 def source_status_text() -> str:
@@ -5842,8 +5878,8 @@ elif menu == "🔍 종목검색":
             with pile_box.expander("📦 만기별 콜·풋 우세와 가장 많이 쌓인 가격", expanded=True):
                 st.markdown(piles_html(piles, spot), unsafe_allow_html=True)
                 st.caption(
-                    ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "노란 칸이 가장 가까운 만기이고, 나머지는 많이 쌓인 만기 위주입니다. ")
-                    + "괄호는 지금 주가와의 거리와 계약 수(미결제약정)이고, 하루 한 번 바뀝니다. "
+                    ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "만기는 미국 날짜입니다. QQQ는 매 거래일, 개별 종목은 일주일 만기(보통 금요일)만 보여 줍니다. ")
+                    + "괄호는 지금 주가와의 거리와 계약 수(미결제약정)이고, 하루 한 번 바뀝니다. 주가에서 너무 먼 가격(1주 안 만기 20%, 그 밖 40% 초과)은 비율과 순위에서 뺐습니다. "
                     "쌓인 위치를 보는 표이지, 오를지 내릴지를 알려 주는 신호는 아닙니다."
                 )
 
