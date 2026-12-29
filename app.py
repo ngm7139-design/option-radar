@@ -2442,7 +2442,7 @@ def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, ""), 
         shut = datetime(day.year, day.month, day.day, 16, tzinfo=US_TZ).astimezone(KST)
         shut_txt = f"한국 {day_txt(shut)} {shut:%H:%M} 마감"
         head = f'<div style="font-size:12px; color:#fbbf24; font-weight:700; margin-bottom:3px;">⏰ 이번 주 마지막 만기 <span style="color:#cbd5e1; font-weight:400;">· {shut_txt}</span></div>' if r["last"] else ""
-        tag = f' <span style="color:#94a3b8; font-size:12px; font-weight:400;">{left}' + (f" · {shut_txt}" if big and not r["last"] else "") + "</span>"
+        tag = f' <span style="color:#94a3b8; font-size:12px; font-weight:400;">{left}' + (f" · {shut_txt.removesuffix(' 마감')}" if big and not r["last"] else "") + "</span>"
         box = "padding:10px; margin-bottom:8px; border:1px solid #f59e0b; border-radius:8px; background:rgba(245,158,11,0.10);" if r["last"] else "padding:9px 0; border-top:1px solid #334155;"
         wide = "flex:1 1 40%;" if big else ""
         return (
