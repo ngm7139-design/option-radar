@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.1"
+APP_VERSION = "v10.2"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -1120,7 +1120,12 @@ def load_prices(symbols: list[str], force: bool = False) -> str:
         if status == "error":
             more, status = _yahoo_history([s for s in need if s not in got])
             got.update(more)
+            if status == "error" and not got and "QQQ" not in need:  # 야후 문제인지 없는 종목인지: 늘 있는 QQQ를 물어 가린다
+                probe, probe_status = _yahoo_spark(["QQQ"])
+                status = "ok" if "QQQ" in probe else probe_status if probe_status != "ok" else "error"
+                store["px_slow"] = status == "error"
         if status != "ok" and not _resting("yahoo_px"):
+            store["px_why"] = status
             _rest("yahoo_px", 300 if status == "blocked" else 60)
         spare = {}
         if status != "ok" and not _resting("alpaca"):
@@ -5591,9 +5596,10 @@ elif menu == "🔍 종목검색":
                 spare_tip = " (Secrets에 Alpaca 무료 키를 넣어 두면 이럴 때도 조회됩니다)"
             elif _market_store().get("alpaca_bad"):
                 spare_tip = " Alpaca 키가 맞지 않습니다. Secrets의 alpaca_key와 alpaca_secret을 확인해 주세요."
-            st.error(f"⛔ 야후가 시세까지 막고 있어 '{ticker}' 주가를 받지 못했습니다. {kst_text(_resting('yahoo_px'), '%H:%M')} 이후 `🔄 재조회`를 눌러 주세요.{spare_tip}")
+            why_txt = "야후가 시세까지 막고 있어" if _market_store().get("px_why") == "blocked" else "야후 시세가 잠시 응답하지 않아"
+            st.error(f"⛔ {why_txt} '{ticker}' 주가를 받지 못했습니다. {kst_text(_resting('yahoo_px'), '%H:%M')} 이후 `🔄 재조회`를 눌러 주세요.{spare_tip}")
         else:
-            st.error(f"'{ticker}' 주가 데이터를 불러오지 못했습니다. 미국 상장 티커(예: TSLA, NVDA, SPY)인지 확인하거나 잠시 후 `🔄 재조회`를 눌러 주세요.")
+            st.error(f"⛔ '{ticker}'은(는) 야후에서 찾을 수 없는 종목입니다. 티커 철자를 확인해 주세요. 상장폐지됐거나 티커가 바뀐 종목일 수도 있습니다. (야후 시세는 정상입니다)")
     else:
         alert_line = short_r["alert_line"] or long_r["alert_line"]
         price_ok = short_r.get("price_live", True)
