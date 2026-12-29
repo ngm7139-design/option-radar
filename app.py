@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.9"
+APP_VERSION = "v11.0"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -2227,6 +2227,15 @@ def pile_changes(symbol: str) -> tuple[dict, str]:
     return {e: pd.DataFrame(v, columns=["strike", "c", "p"]) for e, v in rows.items()}, f"{day(d['from'])}→{day(d['to'])}"
 
 
+def pile_volumes(symbol: str) -> tuple[dict, str]:
+    """마지막으로 끝난 장의 거래량: {만기: 행사가별 표}, 그날 '12/29'. 마감 업데이트 때 GitHub가 받아 둔 것만 쓴다."""
+    v = (_market_store()["snap"]["data"] or {}).get("vol") or {}
+    rows = (v.get("by") or {}).get(symbol)
+    if not rows or (datetime.now(US_TZ).date() - date.fromisoformat(v["day"])).days > 5:
+        return {}, ""
+    return {e: pd.DataFrame(x, columns=["strike", "c", "p"]) for e, x in rows.items()}, f"{int(v['day'][5:7])}/{int(v['day'][8:10])}"
+
+
 def occ_retry_ok(symbol: str) -> bool:
     """OCC 값인 종목을 야후에 자동으로 다시 물어도 되는지: 마지막으로 물은 지 30분이 지났고, 이번 업데이트에서 3번을 넘지 않았을 때."""
     store, mark, now = _market_store(), last_data_change(), datetime.now(US_TZ)
@@ -2380,7 +2389,7 @@ def pile_earn_html(symbol: str, rows: list[dict]) -> tuple[int, str]:
     )
 
 
-def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, ""), grew: dict | None = None) -> str:
+def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, ""), grew: dict | None = None, vols: dict | None = None, vol_day: str = "") -> str:
     count = lambda n: f"{n / 10000:,.1f}만" if n >= 10000 else f"{n:,}"
     day_txt = lambda d: f"{d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
 
@@ -2390,7 +2399,7 @@ def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, ""), 
         cell = lambda k, n: f'<b style="color:{color};">${k:,.10g}</b> <span style="color:#94a3b8;">({f"{(k / spot - 1) * 100:+.0f}%".replace("-0%", "0%").replace("+0%", "0%")} · {count(n)})</span>'
         if not many:
             return f'<span style="color:{color};">{name}</span> ' + cell(*tops[0])
-        return f'<div style="color:{color}; font-weight:700; margin-bottom:2px;">{name} 많은 가격</div>' + "".join(f"<div>{i}. {cell(k, n)}</div>" for i, (k, n) in enumerate(tops, 1))
+        return f'<div style="color:{color}; font-weight:700;">{name}</div>' + "".join(f"<div>{i}. {cell(k, n)}</div>" for i, (k, n) in enumerate(tops, 1))
 
     def moved(expiry: str, reach: float) -> str:
         """하루 새 늘고 준 양 한 줄. 100계약이 안 되는 변화는 적지 않는다."""
@@ -2407,6 +2416,17 @@ def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, ""), 
             if best or abs(total) >= 100:
                 cells.append(f'<div><span style="color:{color};">{name}</span> {sign}{count(abs(total))}{best}</div>')
         return f'<div style="margin-top:5px; padding:4px 8px; border-left:3px solid #64748b; font-size:12.5px; line-height:1.55; color:#cbd5e1;"><b>🆕 하루 새</b>{"".join(cells)}</div>' if cells else ""
+
+    def busy(expiry: str, reach: float) -> str:
+        """마지막 장에서 거래가 많았던 가격 (콜·풋 3개씩)"""
+        t = (vols or {}).get(expiry)
+        if t is None:
+            return ""
+        t = t[(t["strike"] - spot).abs() <= spot * reach]
+        cells = [where(pile_tops(t, k, 3), name, color, True) for k, name, color in (("c", "콜", "#4ade80"), ("p", "풋", "#f87171"))]
+        return f'{label(f"📊 {vol_day} 장에서 거래 많은 가격")}<div style="display:flex; gap:4px 14px; font-size:13px; line-height:1.6;"><div style="flex:1 1 40%;">{cells[0]}</div><div style="flex:1 1 40%;">{cells[1]}</div></div>'
+
+    label = lambda text: f'<div style="font-size:12.5px; color:#cbd5e1; font-weight:700; margin-top:6px;">{text}</div>'
 
     def one(r) -> str:
         big = r["near"]
@@ -2427,8 +2447,9 @@ def piles_html(rows: list[dict], spot: float, earn: tuple[int, str] = (-1, ""), 
         wide = "flex:1 1 40%;" if big else ""
         return (
             f'<div style="{box}">{head}'
-            f'<div style="display:flex; justify-content:space-between; font-size:14px; font-weight:700;"><span>{day_txt(day)}{tag}</span><span style="color:{col}; white-space:nowrap;">{who}</span></div>'
+            f'<div style="display:flex; justify-content:space-between; font-size:14px; font-weight:700;"><span>미국 {day_txt(day)}{tag}</span><span style="color:{col}; white-space:nowrap;">{who}</span></div>'
             f'<div style="display:flex; height:6px; border-radius:3px; overflow:hidden; margin:6px 0;"><div style="width:{c}%; background:#22c55e;"></div><div style="width:{100 - c}%; background:#ef4444;"></div></div>'
+            f'{busy(r["expiry"], reach) if big else ""}{label("📦 남은 계약 많은 가격") if big else ""}'
             f'<div style="display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; line-height:1.6;"><div style="{wide}">{tops[0]}</div><div style="{wide}">{tops[1]}</div></div>{moved(r["expiry"], reach)}</div>'
         )
     part = lambda name, near: (lambda body: f'<div style="font-size:12.5px; color:#cbd5e1; font-weight:700; margin:10px 0 6px;">{name}</div>{body}' if body else "")("".join((earn[1] if i == earn[0] else "") + one(r) for i, r in enumerate(rows) if r["near"] == near))
@@ -6109,12 +6130,16 @@ elif menu == "🔍 종목검색":
         if piles and not p_sure and not (ticker in INDEX_ETFS or ticker in EARN_ETFS or ticker in LEVERAGED) and (not p_day or (date.fromisoformat(p_day) - datetime.now(US_TZ).date()).days <= 40):
             fetch_estimates(ticker)  # 발표가 가까운데 아직 예상일이면 확정됐는지 묻는다 (12시간에 1번)
         if piles:
-            with pile_box.expander("📦 만기별 콜·풋 우세와 가장 많이 쌓인 가격", expanded=True):
+            with pile_box.expander("📦 만기별 콜·풋: 거래 많은 가격 · 쌓인 가격", expanded=True):
                 grew, grew_days = pile_changes(ticker)
-                st.markdown(piles_html(piles, spot, pile_earn_html(ticker, piles), grew), unsafe_allow_html=True)
+                vols, vol_day = pile_volumes(ticker)
+                st.markdown(piles_html(piles, spot, pile_earn_html(ticker, piles), grew, vols, vol_day), unsafe_allow_html=True)
                 st.caption(
                     ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "만기는 미국 날짜입니다. QQQ는 매 거래일, 개별 종목은 보통 금요일이고 일부 대형주는 월·수요일에도 만기가 있습니다. ")
-                    + "괄호는 지금 주가와의 거리와 계약 수(미결제약정)이고, 하루 한 번 바뀝니다. 주가에서 너무 먼 가격(1주 안 만기 20%, 그 밖 40% 초과)은 비율과 순위에서 뺐습니다. "
+                    + "괄호는 지금 주가와의 거리와 계약 수입니다. "
+                    + (f"📊 거래량은 미국 {vol_day} 하루 동안 사고판 수이고, 마감 뒤({mark_kst(1)})에 바뀝니다. " if vols else "")
+                    + f"📦 남은 계약(미결제약정)은 장이 끝나도 바로 안 바뀌고, 밤사이 정산돼 다음 장 시작 업데이트({mark_kst(0)}) 때 바뀝니다. 콜·풋 우세도 남은 계약 기준입니다. "
+                    "주가에서 너무 먼 가격(1주 안 만기 20%, 그 밖 40% 초과)은 비율과 순위에서 뺐습니다. "
                     + (f"🆕는 미국 {grew_days} 사이에 늘고 준 계약입니다. 새로 산 것인지 판 것인지는 알 수 없습니다. " if grew else "하루 새 늘고 준 양은 자동 저장이 이틀치 쌓이면 나옵니다. " if listed else "")
                     + "쌓인 위치를 보는 표이지, 오를지 내릴지를 알려 주는 신호는 아닙니다."
                 )
