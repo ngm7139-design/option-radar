@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.1"
+APP_VERSION = "v10.3"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -1120,7 +1120,12 @@ def load_prices(symbols: list[str], force: bool = False) -> str:
         if status == "error":
             more, status = _yahoo_history([s for s in need if s not in got])
             got.update(more)
+            if status == "error" and not got and "QQQ" not in need:  # 야후 문제인지 없는 종목인지: 늘 있는 QQQ를 물어 가린다
+                probe, probe_status = _yahoo_spark(["QQQ"])
+                status = "ok" if "QQQ" in probe else probe_status if probe_status != "ok" else "error"
+                store["px_slow"] = status == "error"
         if status != "ok" and not _resting("yahoo_px"):
+            store["px_why"] = status
             _rest("yahoo_px", 300 if status == "blocked" else 60)
         spare = {}
         if status != "ok" and not _resting("alpaca"):
@@ -4956,11 +4961,12 @@ if hasattr(st, "segmented_control"):
 else:
     menu = st.selectbox("메뉴 이동", MENU_ITEMS, label_visibility="collapsed")
 
-st.markdown(
-    '<div class="top-notice">ℹ️ 이 앱은 <b>사라·팔라를 정해 주지 않습니다.</b> '
-    '예상 범위는 "이만큼 흔들릴 수 있다"는 폭이지, 지지선·저항선이 아닙니다.</div>',
-    unsafe_allow_html=True,
-)
+if menu == "📰 브리핑":  # 다른 탭은 쓰는 법 바로 밑에 그 탭의 내용이 나오게 한다
+    st.markdown(
+        '<div class="top-notice">ℹ️ 이 앱은 <b>사라·팔라를 정해 주지 않습니다.</b> '
+        '예상 범위는 "이만큼 흔들릴 수 있다"는 폭이지, 지지선·저항선이 아닙니다.</div>',
+        unsafe_allow_html=True,
+    )
 
 with st.expander("📌 이 앱 쓰는 법 (처음이면 한 번 읽어 주세요)", expanded=False):
     st.markdown(
@@ -5061,15 +5067,11 @@ if menu not in ("📅 주요일정", "📊 실적"):
         opt_badge_html = f'<span class="{bcls}">⚠️ 옵션: {old_txt or saved_txt}</span>'
         opt_source_str = old_txt or saved_txt
 
-    if not NEWS_ONLY:
-      st.markdown(
-        f'<div class="meta-strip">'
-        f'{price_line}'
-        f'⏱️ <b>조회:</b> {html.escape(fetched_kst)}<br>'
-        f'{opt_badge_html}'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
+    status_html = f'<div class="meta-strip">{price_line}⏱️ <b>조회:</b> {html.escape(fetched_kst)}<br>{opt_badge_html}</div>'
+    # 관심종목·종목검색에서는 문제가 있을 때만 상태를 보여 준다 (종목검색은 검색창 아래에)
+    status_bad = "meta-badge-bad" in status_html or "meta-badge-warn" in status_html or bool(by_state["occ"])
+    if (menu == "📰 브리핑" and not NEWS_ONLY) or (menu == "🗺️ 관심종목" and status_bad):
+        st.markdown(status_html, unsafe_allow_html=True)
     update_slot = st.empty()
 
     q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
@@ -5091,7 +5093,7 @@ if menu not in ("📅 주요일정", "📊 실적"):
     else:
         sig_bg = "rgba(34,197,94,0.15); border:1px solid #22c55e;"
     q_price_txt = f"<b>${q_spot:,.2f}</b> ({fmt_chg(q_chg)})" if q_live else f"{html.escape(q_s['price_note'])} ${q_spot:,.2f}"
-    if not NEWS_ONLY:
+    if menu == "📰 브리핑" and not NEWS_ONLY:
         st.markdown(
             f'<div class="top-signal-bar" style="background:{sig_bg}">'
             f'<b>나스닥(QQQ) {q_st}</b> · {q_price_txt} &nbsp;|&nbsp; '
@@ -5344,11 +5346,12 @@ if menu == "📰 브리핑" and show_last:
 
 # ==================== MENU 2: 관심종목 한눈에 (커스텀 URL 북마크 지원) ====================
 elif menu == "🗺️ 관심종목":
-    st.caption(
-        f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 45분 후({mark_kst(0)})와 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다 (한국 시간 · 서머타임 자동 반영). 시세는 15분 지연됩니다. "
-        "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 단, 야후가 막혀 OCC로 받은 종목은 앱을 열거나 새로고침할 때 30분 간격으로 최대 3번 야후에 다시 묻습니다. 목록에 없는 종목만 검색할 때 조회합니다."
-    )
-    st.caption("🗓️ 실적일과 락업 날짜는 한국시간입니다. 옵션 만기(예: 1/15까지)는 증권사 주문 화면과 같은 미국 날짜이고, '미국 2/3'처럼 적힌 실적일은 발표 시각을 몰라 바꾸지 못한 것입니다.")
+    with st.expander("ℹ️ 옵션 갱신 시각 · 날짜 안내", expanded=False):
+        st.caption(
+            f"🕘 목록 종목의 옵션 값은 거래일마다 장 시작 45분 후({mark_kst(0)})와 마감 후({mark_kst(1)}), 하루 2번만 바뀝니다 (한국 시간 · 서머타임 자동 반영). 시세는 15분 지연됩니다. "
+            "새로고침하거나 종목검색에서 골라도 옵션은 다시 묻지 않습니다. 단, 야후가 막혀 OCC로 받은 종목은 앱을 열거나 새로고침할 때 30분 간격으로 최대 3번 야후에 다시 묻습니다. 목록에 없는 종목만 검색할 때 조회합니다."
+        )
+        st.caption("🗓️ 실적일과 락업 날짜는 한국시간입니다. 옵션 만기(예: 1/15까지)는 증권사 주문 화면과 같은 미국 날짜이고, '미국 2/3'처럼 적힌 실적일은 발표 시각을 몰라 바꾸지 못한 것입니다.")
     retry_syms = by_state["occ"] + not_live
     if retry_syms and not options_due(watch_tickers, price_map):
         if st.button(f"🔄 야후에서 다시 받아 보기 ({len(retry_syms)}종목)", use_container_width=True):
@@ -5467,6 +5470,7 @@ elif menu == "🗺️ 관심종목":
         with st.expander("📋 PC·태블릿용 전체 비교표 보기", expanded=False):
             st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 
+    st.caption("ℹ️ 이 앱은 사라·팔라를 정해 주지 않습니다. 예상 범위는 '이만큼 흔들릴 수 있다'는 폭이지, 지지선·저항선이 아닙니다. 시장 요약은 📰 브리핑 탭에 있습니다.")
     st.caption(source_status_text())
     with st.expander("📖 판정 읽는 법 (v8.2에서 바뀜)", expanded=False):
         st.markdown(
@@ -5499,21 +5503,25 @@ elif menu == "🗺️ 관심종목":
 
 # ==================== MENU 3: 종목 검색 · 쉬운 가격 지도 ====================
 elif menu == "🔍 종목검색":
-    if hasattr(st, "pills"):
-        default_pill = st.session_state.active_ticker if st.session_state.active_ticker in watch_tickers else None
-        picked_pill = st.pills("빠른 선택", watch_tickers, default=default_pill, label_visibility="collapsed")
-        if picked_pill and picked_pill != st.session_state.active_ticker:
-            st.session_state.active_ticker = picked_pill
-            st.session_state.ticker_input = picked_pill
-            st.rerun()
-    else:
-        picked_sel = st.selectbox("관심 종목 빠른 선택", ["직접 입력"] + watch_tickers, label_visibility="collapsed")
-        if picked_sel != "직접 입력" and picked_sel != st.session_state.active_ticker:
-            st.session_state.active_ticker = picked_sel
-            st.session_state.ticker_input = picked_sel
-            st.rerun()
+    form_box, pick_box = st.container(), st.container()  # 화면에는 검색창이 먼저, 실행은 빠른 선택이 먼저 (고른 종목을 검색창에 넣어야 해서)
+    with pick_box:
+        if hasattr(st, "pills"):
+            def _use_pick():
+                if st.session_state.quick_pick:
+                    st.session_state.active_ticker = st.session_state.ticker_input = st.session_state.quick_pick
 
-    with st.form("ticker_search_form", clear_on_submit=False):
+            st.session_state.quick_pick = st.session_state.active_ticker if st.session_state.active_ticker in watch_tickers else None
+            st.pills("빠른 선택", watch_tickers, key="quick_pick", on_change=_use_pick, label_visibility="collapsed")
+        else:
+            picked_sel = st.selectbox("관심 종목 빠른 선택", ["직접 입력"] + watch_tickers, label_visibility="collapsed")
+            if picked_sel != "직접 입력" and picked_sel != st.session_state.active_ticker:
+                st.session_state.active_ticker = picked_sel
+                st.session_state.ticker_input = picked_sel
+                st.rerun()
+        if status_bad:
+            st.markdown(status_html, unsafe_allow_html=True)
+
+    with form_box, st.form("ticker_search_form", clear_on_submit=False):
         sc1, sc2, sc3 = st.columns([3, 1, 1])
         typed = sc1.text_input(
             "미국 티커 검색", key="ticker_input", label_visibility="collapsed",
@@ -5591,9 +5599,10 @@ elif menu == "🔍 종목검색":
                 spare_tip = " (Secrets에 Alpaca 무료 키를 넣어 두면 이럴 때도 조회됩니다)"
             elif _market_store().get("alpaca_bad"):
                 spare_tip = " Alpaca 키가 맞지 않습니다. Secrets의 alpaca_key와 alpaca_secret을 확인해 주세요."
-            st.error(f"⛔ 야후가 시세까지 막고 있어 '{ticker}' 주가를 받지 못했습니다. {kst_text(_resting('yahoo_px'), '%H:%M')} 이후 `🔄 재조회`를 눌러 주세요.{spare_tip}")
+            why_txt = "야후가 시세까지 막고 있어" if _market_store().get("px_why") == "blocked" else "야후 시세가 잠시 응답하지 않아"
+            st.error(f"⛔ {why_txt} '{ticker}' 주가를 받지 못했습니다. {kst_text(_resting('yahoo_px'), '%H:%M')} 이후 `🔄 재조회`를 눌러 주세요.{spare_tip}")
         else:
-            st.error(f"'{ticker}' 주가 데이터를 불러오지 못했습니다. 미국 상장 티커(예: TSLA, NVDA, SPY)인지 확인하거나 잠시 후 `🔄 재조회`를 눌러 주세요.")
+            st.error(f"⛔ '{ticker}'은(는) 야후에서 찾을 수 없는 종목입니다. 티커 철자를 확인해 주세요. 상장폐지됐거나 티커가 바뀐 종목일 수도 있습니다. (야후 시세는 정상입니다)")
     else:
         alert_line = short_r["alert_line"] or long_r["alert_line"]
         price_ok = short_r.get("price_live", True)
@@ -5747,6 +5756,7 @@ elif menu == "🔍 종목검색":
             )
 
 
+    st.caption("ℹ️ 이 앱은 사라·팔라를 정해 주지 않습니다. 예상 범위는 '이만큼 흔들릴 수 있다'는 폭이지, 지지선·저항선이 아닙니다. 시장 요약은 📰 브리핑 탭에 있습니다.")
     st.caption(source_status_text())
 
 
