@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.3"
+APP_VERSION = "v10.4"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -868,6 +868,8 @@ OPTION_TTL_SEC = 1800     # 장중에 옵션을 다시 받을 수 있는 간격
 YAHOO_REST_SEC = 600      # 야후가 막으면 쉬는 시간
 OCC_REST_SEC = 1800       # OCC가 막으면 쉬는 시간
 OCC_RETRY_SEC = 1800      # OCC 값인 목록 종목을 야후에 다시 묻는 간격
+PILE_ROWS = 6             # 만기별 콜·풋 표에 보여 줄 만기 수
+PILE_MAX_DTE = 200        # 이 날수 안의 만기만 본다
 OCC_RETRY_MAX = 3         # 업데이트 한 번마다 종목당 다시 묻는 횟수
 OPTION_KEEP_DAYS = 5      # 이전 스캔값을 보여 줄 수 있는 최대 기간
 SPARK_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
@@ -2094,6 +2096,83 @@ def analyze_horizon(symbol: str, spot: float, expiry: str, wide: bool = False, l
     iv_s, iv_l, _ = _guess_iv(symbol, None)
     table = _occ_chain(df, expiry, iv_l if wide or get_dte(expiry) > 20 else iv_s)
     return _analyze_chain(table[0], table[1], spot, expiry, wide, {"source": "OCC", "opt_state": "occ", "iv_est": True}) if table else None
+
+
+def expiry_piles(symbol: str) -> tuple[list[dict], str]:
+    """만기별로 콜·풋 미결제약정이 얼마나, 어느 가격에 가장 많이 쌓였는지. OCC 표 1장(종목당 하루 1–2번)에 모든 만기가 들어 있다.
+    OCC가 안 되면 이미 받아 둔 단기·중장기 만기만 쓴다."""
+    store, now = _market_store(), datetime.now(US_TZ)
+    chains = (store["opt"].get(symbol) or {}).get("chains") or {}
+    mine = {chains[k][0]: chains[k][1] for k in ("s", "l") if k in chains}
+    with store["opt_lock"]:
+        hit = store["occ"].get(symbol)
+        df, why = hit["df"] if hit else None, "rest"
+        if not (_resting("occ") and (not hit or hit["ts"] < last_data_change())):
+            df, why = _occ_table(symbol)
+            if why in ("blocked", "error"):
+                _rest("occ", OCC_REST_SEC if why == "blocked" else 120)
+    first = (now.date() + timedelta(days=1 if now.hour >= 16 else 0)).isoformat()  # 오늘 만기는 장이 끝나면 뺀다
+    if df is not None:
+        near = df[(df["expiry"] >= first) & (df["expiry"] <= (now.date() + timedelta(days=PILE_MAX_DTE)).isoformat())]
+        total = near.assign(n=near["c_oi"] + near["p_oi"]).groupby("expiry")["n"].sum()
+        days = sorted(e for e in total.index if total[e] > 0)
+        soon = this_week(days, now.date())
+        keep = soon + [e for e in mine if e in total.index and e not in soon]
+        keep += [e for e in total.sort_values(ascending=False).index if e not in keep][:max(PILE_ROWS - len(keep), 0)]
+        tables, src = {e: near[near["expiry"] == e] for e in keep}, "occ"
+    else:
+        for e in this_week([x for x in chains.get("exps", []) if x >= first], now.date())[:3]:  # 이번 주 만기는 야후에서라도 받는다
+            if e not in mine and why != "none" and not _resting("yahoo_opt"):
+                got, y_why = _yahoo_chain(symbol, e, listed=True)
+                if got:
+                    mine[e] = got[0]
+                elif y_why == "blocked":
+                    _rest("yahoo_opt", YAHOO_REST_SEC)
+        tables, src = {e: t for e, t in mine.items() if e >= first}, "none" if why == "none" else "part"
+    rows = []
+    for e in sorted(tables):
+        t = tables[e]
+        c, p = float(t["c_oi"].sum()), float(t["p_oi"].sum())
+        if c + p <= 0:
+            continue
+        top = {k: [(float(a), int(b)) for a, b in t.nlargest(3, k)[["strike", k]].itertuples(index=False) if b > 0] for k in ("c_oi", "p_oi")}
+        rows.append({"expiry": e, "c": int(c), "p": int(p), "share": c / (c + p) * 100, "top_c": top["c_oi"], "top_p": top["p_oi"]})
+    soon = this_week([x["expiry"] for x in rows], now.date())
+    for x in rows:
+        x["soon"], x["left"] = x["expiry"] in soon, (date.fromisoformat(x["expiry"]) - now.date()).days
+    return rows, src
+
+
+def this_week(days: list[str], today) -> list[str]:
+    """이번 주에 끝나는 만기 전부. 주말이거나 이번 주 만기가 다 지났으면 가장 가까운 만기 하나."""
+    end = (today + timedelta(days=6 - today.weekday())).isoformat()
+    return [e for e in days if e <= end] or days[:1]
+
+
+def piles_html(rows: list[dict], spot: float) -> str:
+    count = lambda n: f"{n / 10000:,.1f}만" if n >= 10000 else f"{n:,}"
+
+    def where(tops, name, color, many):
+        if not tops:
+            return f'<span style="color:#94a3b8;">{name} 없음</span>'
+        cell = lambda k, n: f'<b style="color:{color};">${k:,.10g}</b> <span style="color:#94a3b8;">({(k / spot - 1) * 100:+.0f}% · {count(n)})</span>'
+        if not many:
+            return f'<span style="color:{color};">{name}</span> ' + cell(*tops[0])
+        return f'<div style="color:{color}; font-weight:700; margin-bottom:2px;">{name} 많은 가격</div>' + "".join(f"<div>{i}. {cell(k, n)}</div>" for i, (k, n) in enumerate(tops, 1))
+    out = []
+    for r in rows:
+        c = round(r["share"])
+        who, col = ("비슷함", "#cbd5e1") if 45 <= c <= 55 else (f"콜 우세 {c}%", "#4ade80") if c > 55 else (f"풋 우세 {100 - c}%", "#f87171")
+        e, wide = r["expiry"], "flex:1 1 40%;" if r["soon"] else ""
+        left = "오늘" if r["left"] == 0 else f"{r['left']}일 남음"
+        tag = f' <span style="color:#fbbf24; font-size:12px;">⏰ {left}</span>' if r["soon"] else f' <span style="color:#94a3b8; font-size:12px; font-weight:400;">{left}</span>'
+        out.append(
+            ('<div style="padding:10px; margin-bottom:8px; border:1px solid #f59e0b; border-radius:8px; background:rgba(245,158,11,0.10);">' if r["soon"] else '<div style="padding:9px 0; border-top:1px solid #334155;">') +
+            f'<div style="display:flex; justify-content:space-between; font-size:14px; font-weight:700;"><span>{int(e[5:7])}/{int(e[8:10])} 만기{tag}</span><span style="color:{col};">{who}</span></div>'
+            f'<div style="display:flex; height:6px; border-radius:3px; overflow:hidden; margin:6px 0;"><div style="width:{c}%; background:#22c55e;"></div><div style="width:{100 - c}%; background:#ef4444;"></div></div>'
+            f'<div style="display:flex; flex-wrap:wrap; gap:4px 14px; font-size:13px; line-height:1.6;"><div style="{wide}">{where(r["top_c"], "콜", "#4ade80", r["soon"])}</div><div style="{wide}">{where(r["top_p"], "풋", "#f87171", r["soon"])}</div></div></div>'
+        )
+    return '<div>' + "".join(out) + "</div>"
 
 
 def source_status_text() -> str:
@@ -5494,7 +5573,7 @@ elif menu == "🗺️ 관심종목":
             - 천장을 넘은 날 뒤 한 달 수익도 평균 2.4%로, 평소(2.3%)와 같았습니다
             - 주가가 옵션 중심가 쪽으로 움직인 적은 49%로 동전 던지기와 같았고, 풋/콜 비율은 종목마다 늘 치우쳐 있어(지수는 늘 1 이상, 메타는 늘 0.85 이하) 방향을 알려 주지 못했습니다
             - 하락 주의선 아래에서 다음 날 움직임은 개별주가 9% 더 컸을 뿐이라 카드에서 뺐습니다. 지수(33%)는 브리핑 종합 분석의 조건으로만 남겼습니다
-            - 바닥·천장은 매수·매도 검토가 계산에만 씁니다
+            - 바닥·천장은 매수·매도 검토가 계산에만 씁니다. 종목검색의 만기별 콜·풋 표도 쌓인 위치만 보여 주며 판정에는 쓰지 않습니다
 
             옵션 기록 출처: SpyForecast (spyforecast.com). 계산은 이 앱이 따로 했습니다.
             """
@@ -5672,6 +5751,7 @@ elif menu == "🔍 종목검색":
         st.markdown(render_dual_channel_html(ticker, spot, short_r, long_r, plan), unsafe_allow_html=True)
         if date_note:
             st.caption(date_note)
+        pile_box = st.container()  # 다른 내용이 먼저 뜨도록 자리만 잡아 두고 맨 끝에서 채운다
 
         more_box = st.expander("🔧 자세히 보기 (급락 빈도 · 하루 움직임 · 매수·매도 검토가 · 만기별 범위)", expanded=False)
         more_box.markdown(
@@ -5755,6 +5835,17 @@ elif menu == "🔍 종목검색":
                 """
             )
 
+
+    if spot is not None and price_ok and opt_state != "none":
+        piles, pile_src = expiry_piles(ticker)
+        if piles:
+            with pile_box.expander("📦 만기별 콜·풋 우세와 가장 많이 쌓인 가격", expanded=True):
+                st.markdown(piles_html(piles, spot), unsafe_allow_html=True)
+                st.caption(
+                    ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "노란 칸이 가장 가까운 만기이고, 나머지는 많이 쌓인 만기 위주입니다. ")
+                    + "괄호는 지금 주가와의 거리와 계약 수(미결제약정)이고, 하루 한 번 바뀝니다. "
+                    "쌓인 위치를 보는 표이지, 오를지 내릴지를 알려 주는 신호는 아닙니다."
+                )
 
     st.caption("ℹ️ 이 앱은 사라·팔라를 정해 주지 않습니다. 예상 범위는 '이만큼 흔들릴 수 있다'는 폭이지, 지지선·저항선이 아닙니다. 시장 요약은 📰 브리핑 탭에 있습니다.")
     st.caption(source_status_text())
