@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.5"
+APP_VERSION = "v10.6"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -2116,14 +2116,13 @@ def expiry_piles(symbol: str) -> tuple[list[dict], str]:
     if df is not None:
         near = df[(df["expiry"] >= first) & (df["expiry"] <= (now.date() + timedelta(days=PILE_MAX_DTE)).isoformat())]
         total = near.assign(n=near["c_oi"] + near["p_oi"]).groupby("expiry")["n"].sum()
-        days = main_expiries(sorted(e for e in total.index if total[e] > 0))
+        days = sorted(e for e in total.index if total[e] > 0)
         keep = days[:PILE_NEAR]
         far = [e for e in total.sort_values(ascending=False).index if e in days and e not in keep]
         keep = keep + ([e for e in mine if e in far] + [e for e in far if e not in mine])[:PILE_FAR]
         tables, src = {e: near[near["expiry"] == e] for e in keep}, "occ"
     else:
-        days = main_expiries([x for x in chains.get("exps", []) if x >= first])
-        mine = {e: t for e, t in mine.items() if e in days or not days}
+        days = [x for x in chains.get("exps", []) if x >= first]
         for e in this_week(days, now.date())[:3]:  # 이번 주 만기는 야후에서라도 받는다
             if e not in mine and why != "none" and not _resting("yahoo_opt"):
                 got, y_why = _yahoo_chain(symbol, e, listed=True)
@@ -2146,16 +2145,6 @@ def expiry_piles(symbol: str) -> tuple[list[dict], str]:
         x["near"] = src == "occ" and n < PILE_NEAR or x["expiry"] in soon
         x["last"] = x["expiry"] == soon[-1] and day.isocalendar()[:2] == now.date().isocalendar()[:2]  # 이번 주 마지막 만기 (휴장이면 목요일)
     return rows, src
-
-
-def main_expiries(days: list[str]) -> list[str]:
-    """QQQ처럼 거의 매일 만기가 있으면 그대로, 나머지 종목은 그 주의 마지막 만기(보통 금요일)만 남긴다."""
-    if not days:
-        return []
-    two_weeks = (date.fromisoformat(days[0]) + timedelta(days=13)).isoformat()
-    if sum(e <= two_weeks for e in days) >= 8:  # 월·수·금이면 2주에 6–7개, 매일이면 휴장이 끼어도 8개 이상
-        return days
-    return sorted({date.fromisoformat(e).isocalendar()[:2]: e for e in days}.values())
 
 
 def this_week(days: list[str], today) -> list[str]:
@@ -5878,7 +5867,7 @@ elif menu == "🔍 종목검색":
             with pile_box.expander("📦 만기별 콜·풋 우세와 가장 많이 쌓인 가격", expanded=True):
                 st.markdown(piles_html(piles, spot), unsafe_allow_html=True)
                 st.caption(
-                    ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "만기는 미국 날짜입니다. QQQ는 매 거래일, 개별 종목은 일주일 만기(보통 금요일)만 보여 줍니다. ")
+                    ("⚠️ OCC에서 받지 못해 야후에서 받은 만기만 보여 줍니다. " if pile_src == "part" else "만기는 미국 날짜입니다. QQQ는 매 거래일, 개별 종목은 보통 금요일이고 일부 대형주는 월·수요일에도 만기가 있습니다. ")
                     + "괄호는 지금 주가와의 거리와 계약 수(미결제약정)이고, 하루 한 번 바뀝니다. 주가에서 너무 먼 가격(1주 안 만기 20%, 그 밖 40% 초과)은 비율과 순위에서 뺐습니다. "
                     "쌓인 위치를 보는 표이지, 오를지 내릴지를 알려 주는 신호는 아닙니다."
                 )
