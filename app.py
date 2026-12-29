@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v10.0"
+APP_VERSION = "v10.1"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -3248,8 +3248,11 @@ def get_calendar_rows(events: list[dict]):
     for ev in events:
         day, when, end = event_kst(ev)
         diff = (day - now.date()).days
-        if end and end <= now.timestamp() and diff >= 0:
-            dday = "✅ 오늘 지남"
+        ago = now.timestamp() - end if end else -1
+        if diff >= 0 and ago >= (0 if ev.get("sess") else 3600):
+            diff, dday = -1, "✅ 오늘 지남"  # 날짜는 오늘이어도 끝난 일정이다. diff가 음수라 브리핑·일정·AI 질문에서 모두 빠진다
+        elif diff >= 0 and ago >= 0:
+            dday = "🔥 방금 시작"  # 시작한 지 1시간 안
         elif ev.get("sess") and end and diff < 0 and now.timestamp() < end:
             diff, dday = 0, "🔥 진행 중"  # 한국은 자정이 지났지만 아직 그 거래일의 장중
         else:
