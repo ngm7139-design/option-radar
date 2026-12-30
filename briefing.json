@@ -1,57 +1,58 @@
 {
- "day": "2026-12-29",
- "written": "2026-12-30 20:49",
- "head": "급락은 아니지만 반등이 200일선에서 막힌, 방향을 다투는 구간",
+ "day": "2026-12-30",
+ "written": "2026-12-31 06:32",
+ "head": "200일선에서 한 걸음 더 밀려난 약세 우위 구간, 12월 반등이 시험대에 올랐다",
+ "verdict": "연준 회의록이 추가 인상 쪽으로 기운 데다 AI 투자 걱정이 이어져 사흘째 내렸습니다. S&P 500과 나스닥은 0.8%, 다우는 1.0% 하락했고 다우는 5만 선을 내줬습니다. VIX는 17에 조금 못 미쳐, 불안은 커졌지만 공포라고 부를 정도는 아닙니다. S&P 500(7,331)은 200일선(7,402)보다 약 1%, 50일선(7,387)보다 0.7% 낮아졌습니다. 어제는 선에 걸친 자리였다면 오늘은 두 선 아래로 내려선 자리라, 되찾기 전까지는 약세 쪽에 무게가 실린 구간으로 봅니다.",
+ "up": "S&P 500이 50일선 7,387과 200일선 7,402를 종가로 함께 되찾고, VIX가 15대로 내려옴",
+ "down": "S&P 500이 12/22 종가 7,318에 이어 12/18 종가 7,301까지 밑돌고, VIX가 20을 넘음",
  "body": [
   {
-   "name": "금리",
-   "text": "10년 금리가 5.04%에서 5.06% 안팎으로 올라 이달 초 이후 가장 높은 수준입니다. 장중에는 5.1%를 넘었다는 보도도 있습니다. 비싼 기술주에 가장 부담되는 재료이고, 내일 새벽 FOMC 회의록이 다음 고비입니다."
+   "name": "연준 회의록",
+   "text": "거의 모든 참석자가 추가 인상이 적절할 것으로 봤고, 두어 명은 물가가 잡히지 않으면 0.25%p보다 큰 인상도 가능하다고 했습니다. 물가 개선이 멈췄다는 평가도 많았습니다. 시장이 보는 1월 인상 확률은 85–90%로 보도됐습니다."
   },
   {
-   "name": "반도체",
-   "text": "마이크론이 4.5%, 엔비디아가 1.2% 내렸습니다. 메모리 가격 둔화와 중국 업체 경쟁이 이유로 꼽혔습니다. S&P 500 종목의 약 58%가 내려, 약세가 기술주에만 머문 것은 아닙니다."
+   "name": "AI·반도체",
+   "text": "엔비디아가 2.5% 내렸습니다. 오라클이 오픈AI용 맞춤 칩을 사려고 브로드컴에서 최대 157억 달러를 빌린다는 보도가 부담으로 꼽혔습니다. 빚으로 하는 AI 투자와 엔비디아 의존 축소라는 두 걱정을 함께 건드린 소식입니다."
   },
   {
    "name": "관심 종목",
-   "text": "구글 -1.6%, 앤트로픽 -2.5%, 메타 -1.0%, 팔란티어 +0.8%, 아마존과 스페이스X는 거의 제자리였습니다. 앤트로픽은 뚜렷한 이유를 찾지 못했고, 1/5 보호예수 해제를 앞두고 있습니다."
+   "text": "QQQ -0.75%, 메타는 2%대 하락. 스페이스X는 앤트로픽의 AI를 그록 훈련에 썼다는 보도로 장중 3% 넘게 밀렸습니다. 반대로 앤트로픽은 2.0%, 팔란티어는 2% 남짓 올랐고 팔란티어는 장중 최고가를 새로 썼습니다."
   },
   {
-   "name": "반대로 볼 점",
-   "text": "데드크로스는 이미 내린 뒤에 늦게 나오는 신호라, 이것만으로 더 내린다고 볼 수는 없습니다. 연말이라 거래가 얇아 하루 움직임을 크게 볼 필요도 없습니다."
+   "name": "반대 신호",
+   "text": "10년 금리는 5.06%로 전날보다 오르지 않았고, 브렌트유는 미국 원유 재고가 늘어 2.6% 내린 87.03달러였습니다. S&P 500은 장중 1.3%까지 빠졌다가 일부를 되돌렸고 보안주는 올랐습니다. 모두가 던진 장은 아니었습니다."
   }
  ],
  "watch": [
-  "12/31(목) 새벽 4시 12월 FOMC 회의록: 추가 인상에 얼마나 기울었는지",
-  "1/1~1/2 대중 칩법안 확정(날짜는 보도가 엇갈림)과 중국의 대응",
-  "1/5(화) 앤트로픽 보호예수 해제 (최대 3.03억 주)"
+  "12/31(목) 밤 미국 주간 실업수당 청구 건수, 그리고 올해 마지막 거래일",
+  "1/1(금) 미국 증시 휴장, 1/4(월) 재개장. 연휴 중 1/1~1/2 대중 칩법안 확정(날짜는 보도가 엇갈림)과 중국의 대응",
+  "1/5(화) 앤트로픽 보호예수 해제 (최대 3.03억 주)",
+  "1/8(금) 밤 10시 30분 미국 12월 고용 보고서: 1월 인상 전망을 바꿀 수 있는 지표"
  ],
  "sources": [
   {
-   "title": "AP: 대형 기술주 약세로 미국 증시 하락 마감",
-   "url": "https://www.post-gazette.com/business/economy/stock-markets-today-december-29-2026-V27NEM334B3E5T2WCBUPFT24R4/"
+   "title": "CNBC: 다우 500포인트 가까이 하락, 사흘째 약세",
+   "url": "https://www.cnbc.com/2026/12/29/stock-market-today-live-updates.html"
   },
   {
-   "title": "Motley Fool: 마이크론이 기술주 하락 주도, 국채 금리 상승",
-   "url": "https://www.fool.com/coverage/stock-market-today/2026/12/29/stock-market-today-dec-29-nasdaq-slides-as-micron-leads-tech-sell-off-and-treasury-yields-rise/"
+   "title": "파이낸셜뉴스: 연준 추가 인상 예고 속 사흘 내리 하락",
+   "url": "https://www.fnnews.com/news/202612310619177433"
   },
   {
-   "title": "Reuters: 구글, 제미나이 모델 두 개의 코드 도난",
-   "url": "https://www.investing.com/news/stock-market-news/google-says-attacker-stole-code-of-two-gemini-ai-models-in-testing-environment-breach-5106129"
+   "title": "아시아경제: 추가 긴축 우려에 다우 5만선 붕괴",
+   "url": "https://view.asiae.co.kr/article/2026123106232715661"
   },
   {
-   "title": "Reuters(SRN): AI 걱정과 금리 상승에 하락 마감",
-   "url": "https://srnnews.com/us-stock-futures-slip-as-ai-trade-and-cuba-jitters-persist-yields-jump/"
+   "title": "Kitco: 12월 FOMC 회의록, 2027년 추가 인상 필요",
+   "url": "https://www.kitco.com/news/article/2026-12-30/fomc-minutes-show-fed-sees-more-hikes-needed-2027-two-voters-favored-50-bps"
   },
   {
-   "title": "Investing.com: S&P 500 데드크로스",
-   "url": "https://www.investing.com/analysis/the-sp-500-death-crossed-as-wall-streets-ai-hangover-deepens-200694417"
+   "title": "Yahoo Finance: 오라클 AI 칩 대출은 브로드컴이 제공",
+   "url": "https://finance.yahoo.com/technology/article/broadcom-not-nvidia-is-financing-oracles-157-billion-ai-chip-deal-report-125958447.html"
   },
   {
-   "title": "Avalon: 7년물 입찰 수요 약세",
-   "url": "https://avaloncapitalresearch.substack.com/p/closing-bell-dec-29-2026"
+   "title": "Korea Times: 미국 재고 증가에 유가 3% 하락",
+   "url": "https://www.koreatimes.co.kr/world/20261231/oil-down-3-as-us-inventories-rise-prices-still-up-sharply-for-year"
   }
- ],
- "verdict": "구글의 제미나이 코드 도난 공시와 AI 투자가 돈이 되느냐는 의심에, 10년 금리 상승과 약한 7년물 입찰이 겹쳐 지수가 이틀째 내렸습니다. 낙폭은 0.05–0.61%, VIX는 15.55라 겁에 질려 판 장은 아닙니다. 다만 S&P 500(7,393)은 200일선(7,399)을 0.07% 밑돌며 마쳤고, 50일선이 200일선 아래로 내려가는 데드크로스도 나왔습니다. 12/15 저점부터 7.3% 올라온 반등이 힘이 빠지며 갈림길에 섰다고 봅니다.",
- "up": "S&P 500이 7,399 위로 올라서 며칠 버티고, 10년 금리가 5% 아래로 내려옴",
- "down": "S&P 500이 12/22 종가 7,318 아래로 밀리고, VIX가 20을 넘음"
+ ]
 }
