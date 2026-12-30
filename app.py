@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v11.3"
+APP_VERSION = "v11.4"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -329,6 +329,19 @@ def auto_briefing_html(b: dict) -> str:
         + (f'<div style="margin-top:9px; padding-top:6px; border-top:1px solid #334155; font-size:13.5px; line-height:1.55;"><b style="color:#7dd3fc;">👀 다음에 볼 것</b>{watch}</div>' if watch else "")
         + f'<div style="font-size:12px; margin-top:8px; line-height:1.6;">{links}</div>'
         f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ {esc(b["written"][5:].replace("-", "/"))} KST 작성. AI가 쓴 글이라 틀릴 수 있으니 중요한 내용은 기사로 확인하세요.</div></div>')
+
+
+def md_text(day: str) -> str:
+    return f"{int(day[5:7])}/{int(day[8:10])}"
+
+
+def briefing_wait_html(day: str) -> str:
+    """그 거래일의 결론이 아직 없을 때. 다른 글로 대신 채우지 않는다."""
+    due = datetime.fromisoformat(day).replace(hour=18, tzinfo=US_TZ)  # 글은 조기 마감일에도 미국 동부 16:13에 쓰기 시작한다
+    text = ("Claude가 마감 뉴스를 찾아 쓰는 중입니다. 보통 아침 6시 반–7시(서머타임에는 5시 반–6시)에 올라옵니다." if datetime.now(KST) < due
+            else "이번 글은 제때 올라오지 않았습니다. Claude 사용 한도나 검색 오류 때문일 수 있습니다.")
+    return ('<div class="conclusion-box" style="border-left-color:#94a3b8;">'
+            f'<div style="font-size:15px; font-weight:800; margin-bottom:4px;">⏳ 미국 {md_text(day)} 장 최종 결론이 아직 없습니다</div><div>{text}</div></div>')
 
 
 def calendar_note(data: dict | None) -> str:
@@ -1422,7 +1435,7 @@ def caution_line_html(p: dict | None) -> str:
 #   '안정 구간'이던 날 뒤 한 달 안에 10% 넘게 빠진 비율 17.8% (평소 18.8%) → 안전하다는 뜻이 아니었다
 #   천장을 넘은 날 뒤 한 달 수익 +2.4% (평소 +2.3%) → 돌파도 신호가 아니었다
 # 그래서 바닥·천장은 위치만 알려 주고, 판정은 과거에 차이가 났던 두 가지(200일선, 옵션 변동성)로만 한다.
-TREND_BAND = 2.0  # 200일선 위아래 이 %까지는 갈림길 (브리핑 종합 분석과 같은 기준)
+TREND_BAND = 2.0  # 200일선 위아래 이 %까지는 갈림길 (브리핑 위험 색과 같은 기준)
 TREND_NAME = {"up": "📈 오르는 흐름", "mid": "↔️ 200일선 갈림길", "down": "📉 내리는 흐름", "": "🆕 추세 판단 보류"}
 # 한 달(21거래일) 안에 10% 넘게 빠진 과거 비율. 개별주는 30일 옵션 변동성으로 찾는다 (65,224일, 종목 하나를 빼고 만든 표로 그 종목을 맞혀 봐도 비슷했다).
 RISK_IV = (13.8, 16.7, 19.1, 21.1, 23.0, 25.0, 27.0, 29.0, 31.4, 34.4, 37.9, 42.4, 47.4, 52.4, 57.3, 64.3, 74.2, 86.8, 111.5)
@@ -2812,20 +2825,13 @@ def render_dual_channel_html(symbol: str, spot: float, short_r: dict, long_r: di
     )
 
 
-# ==================== 마감 기사: 제목에서 이유를 뽑아 그날 숫자와 맞춰 보기 ====================
+# ==================== 휴장일에 보여 줄 기사 목록 ====================
 NEWS_FEEDS = (  # 이름 · 기사 목록(RSS) · 그 언론사의 주소
     ("뉴시스", "https://www.newsis.com/RSS/international.xml", "newsis.com"),
     ("한국경제", "https://www.hankyung.com/feed/finance", "hankyung.com"),
     ("WSJ", "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain", "wsj.com"),
 )
 US_EARLY_CLOSE = {"2026-12-24", "2027-11-26"}  # 미국 동부 13:00에 끝나는 날
-# 기사 목록은 하루쯤 지나면 사라져서, 이 파일을 올린 직후에도 보이도록 마지막 거래일 기사만 적어 둔다.
-NEWS_BASE = {"2026-12-24": (
-    {"src": "뉴시스", "ts": 1798138605.0, "title": "뉴욕증시, 미중 무역 휴전 연장에 상승 마감…'산타랠리' 기대감", "link": "https://www.newsis.com/view/NISX20261225_0003923834"},
-    {"src": "한국경제", "ts": 1798136459.0, "title": "산타랠리 기대감…트럼프 \"수출 규제 법안 서명\" 발언에 반도체株 발목[월가 업&다운]", "link": "https://www.hankyung.com/article/202612251685i"},
-    {"src": "WSJ", "ts": 1798136460.0, "title": "Trade Truce Helps Extend Stock Rally", "link": "https://www.wsj.com/finance/stocks/trade-truce-helps-extend-stock-rally-7bc092bb"},
-    {"src": "WSJ", "ts": 1798137720.0, "title": "U.S. Stocks Climb as Santa Rally Window Opens", "link": "https://www.wsj.com/finance/stocks/u-s-stocks-climb-as-santa-rally-window-opens-1151efde"},
-)}
 
 
 def _news_window(day: str) -> tuple[float, float]:
@@ -2835,6 +2841,14 @@ def _news_window(day: str) -> tuple[float, float]:
     while nxt == d or not _is_us_trading_day(nxt):
         nxt += timedelta(days=1)
     return close.timestamp(), datetime(nxt.year, nxt.month, nxt.day, 9, 30, tzinfo=US_TZ).timestamp()
+
+
+def last_closed_day() -> str:
+    """정규장이 이미 끝난 가장 가까운 미국 거래일."""
+    d = datetime.now(US_TZ).date()
+    while not _is_us_trading_day(d) or time.time() < _news_window(d.isoformat())[0]:
+        d -= timedelta(days=1)
+    return d.isoformat()
 
 
 def _read_feed(src: str, url: str, home: str) -> list[dict]:
@@ -2863,45 +2877,6 @@ def _read_feed(src: str, url: str, home: str) -> list[dict]:
     if not out:
         raise ValueError("기사 목록이 비어 있음")
     return out
-
-
-def fetch_market_news(day: str) -> dict:
-    """그 거래일 마감 기사. 마감 뒤 3시간은 15분, 그 뒤에는 1시간에 한 번만 다시 묻고, 다 찾으면 그날은 더 묻지 않는다.
-    state: open 장이 끝나기 전 · ok 찾음 · wait 아직 없음 · late 늦게 열어 못 찾음 · down 연결 안 됨"""
-    try:
-        start, end = _news_window(day)
-    except ValueError:
-        return {"items": [], "start": 0.0, "state": "late"}
-    store, now = _market_store(), time.time()
-    if now < start:
-        return {"items": [], "start": start, "state": "open"}
-    box = store["news"].setdefault(day, {"items": {i["link"]: i for i in NEWS_BASE.get(day, ())}, "down": False})
-    fresh = lambda: [i for i in list(box["items"].values()) if i["ts"] >= start - 600]
-    is_wrap = lambda i: us_wrap_side(i["title"]) is not None if i["src"] == "WSJ" else news_kind(i["title"]) == "wrap"
-    told = {i["src"] for i in fresh() if (is_wrap(i) if i["src"] == "WSJ" else news_kind(i["title"]) and news_reasons(i["title"]))}
-    enough = len(told) == len(NEWS_FEEDS) or (told - {"WSJ"} and now > start + 3 * 3600)
-    if not enough and now < end and not _resting("news") and store["news_lock"].acquire(blocking=False):
-        try:
-            _rest("news", 900 if now < start + 3 * 3600 else 3600)
-            _count("news", len(NEWS_FEEDS))
-            pool = ThreadPoolExecutor(max_workers=len(NEWS_FEEDS))
-            jobs = [pool.submit(_read_feed, *feed) for feed in NEWS_FEEDS]
-            pool.shutdown(wait=False)
-            limit, alive = time.monotonic() + 7, 0
-            for job in jobs:
-                try:
-                    got = job.result(timeout=max(0.1, limit - time.monotonic()))
-                except Exception:
-                    continue
-                alive += 1
-                box["items"].update({i["link"]: i for i in got if start - 12 * 3600 <= i["ts"] <= start + 5 * 3600 and (is_wrap(i) or news_kind(i["title"]) or is_chip_clue(i["title"]))})
-            box["down"] = not alive
-            for old in sorted(store["news"])[:-3]:
-                store["news"].pop(old, None)
-        finally:
-            store["news_lock"].release()
-    return {"items": list(box["items"].values()), "start": start, "state": "ok" if any(map(is_wrap, fresh())) else "down" if box["down"] else "wait" if now < start + 5 * 3600 else "late"}
-
 
 
 # ---- 휴장일 뉴스 브리핑: 미국 증시가 쉬는 날에는 숫자 대신 그동안 나온 주요 기사만 모아 보여 준다 ----
@@ -2992,17 +2967,6 @@ def holiday_news_html(rows: list[dict]) -> str:
         for r in rows
     )
 
-NEWS_UP = r"상승|급등|반등|강세|폭등|랠리|껑충|질주|선방|버텼|훈풍|신고가|최고치|최고가|↑"
-NEWS_DOWN = r"하락|급락|약세|부진|폭락|발목|휘청|밀려|주춤|찬바람|흔들|털썩|후퇴|↓"
-NEWS_MOVE = rf"{NEWS_UP}|{NEWS_DOWN}|혼조|출렁|보합|변동|숨\s?고르기"
-NEWS_MOOD = r"우려|불안|부담|기대감?|경계감?|공포|안도감?|불확실성|충격|여파|쇼크|리스크|불투명|호재|악재"
-NEWS_CHIP = r"(?:美\s?|미\s?)?(?:반도체|기술주|기술株|AI\s?(?:주|株|관련)|엔비디아|빅테크)"
-NEWS_INDEX = r"뉴욕\s?증시|(?:美|미국?)\s?증시|나스닥|다우|S&P|3대\s?지수|주요\s?지수"
-NEWS_OTHER = (r"코스피|코스닥|국내|삼성전자|닉스|환율|원[·/]달러|닛케이|항셍|상하이|토픽스|비트코인|개미|"
-              r"(?:유럽|대만|일본|日|홍콩|中|중국|亞|아시아|한국|韓)\s?(?:증시|주식)|(?:美|미국?|뉴욕)\s?증시\s?(?:\S{2}\s)?(?:훈풍|한파|영향|여파)")
-NEWS_EARLY = r"출발|개장|장\s?초반|장중|선물|시간외|프리마켓|이번\s?주|다음\s?주|주간|전망|눈앞"
-_MOVE_ONLY = (r"(?:(?:美|미국?|뉴욕)\s?증시\s*,?\s*)?(?:일제히|동반|나란히|또|\S{1,3}\s?거래일\s?(?:연속|째)|[사나이]\S?흘?\s?연속)?\s*"
-              r"(?:상승|하락|혼조|급락|급등|반등|약세|강세)세?로?\s*(?:마감|마쳐)?")
 
 
 def _clean_title(title: str) -> str:
@@ -3010,359 +2974,15 @@ def _clean_title(title: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[‘’“”\"'`]", "", t)).strip()
 
 
-def _plain_words(why: str) -> str:
-    """제목에 쓰는 한자 약자를 한글로."""
-    for han, kor in (("株", "주"), ("美", "미국 "), ("中", "중국 "), ("日", "일본 "), ("英", "영국 "), ("獨", "독일 ")):
-        why = why.replace(han, kor)
-    return re.sub(r"\s*·\s*", "·", re.sub(r"\s+", " ", why)).strip(" ,·")
-
-
-def _move_side(text: str) -> int:
-    """처음 나오는 움직임 말이 오름이면 1, 내림이면 -1, 없거나 혼조면 0."""
-    m = re.search(NEWS_MOVE, text)
-    return 0 if not m else 1 if re.fullmatch(NEWS_UP, m.group()) else -1 if re.fullmatch(NEWS_DOWN, m.group()) else 0
-
-
-NEWS_ASSET = r"유가|원유|WTI|브렌트|금리|국채|수익률|달러|환율|금값|공포\s?지수|변동성\s?지수|VIX|비트코인"
 # 앞말의 뜻을 뒤집는 말: 우려 완화 · 기대 후퇴 · 휴전 결렬 · 관세 유예
-_FADE_NOUN = r"완화|진정|해소|후퇴|약화|둔화|축소|소멸|반감|무산|불발|결렬|파기|실패|취소|철회|유예|연기(?!금)|지연|보류|해제|면제|종료|중단"
-_FADE = _FADE_NOUN + r"|꺾|잦아|누그러|가라앉|(?<![소주방형공])식(?:어|자|으며|고)|덜(?:어|며|고)|털(?:어|며|고)|씻(?:어|고|은)"
-_BAD = (r"우려|불안|부담|공포|충격|쇼크|리스크|긴장|악재|불확실|불투명|실망|규제|통제|강등|하향|매도|매파|긴축|빅스텝|충돌|침체|경계|거품|고평가|과열|논란|비관|회의론|위협|관세|낙폭|위축|"
-        r"차익\s?실현|매물|난항|교착|갈등|대치|셧다운|파업|봉쇄|전쟁|공습|공격|침공|파산|부도|디폴트")
-_GOOD = r"안도|호조|호실적|서프라이즈|호재|휴전|종전|협상|회담|타결|합의|체결|매수|비둘기|낙관|상향|부양|감세|산타"
 _HIGH, _LOW = r"웃돈|웃돌|상회|돌파|최고|고공", r"밑돈|밑돌|하회|최저"
 
 
-def _tone(why: str) -> int:
-    """이유가 주가에 좋은 말이면 1, 나쁜 말이면 -1, 알 수 없으면 0. 앞에서부터 읽다가 뒤집는 말을 만나면 뜻을 뒤집는다."""
-    total = 0
-    for part in re.split(r"[·,]", why):
-        low = bool(re.search(r"유가|금리|물가|국채|인플레|수익률|임금|관세|법인세|공포\s?지수|변동성\s?지수|VIX", part))  # 내리는 쪽이 좋은 것
-        part = re.sub(r"공포\s?지수|변동성\s?지수", "VIX", part)
-        both = bool(re.search(r"고용|소비|소매|일자리|(?<!물가)지표|달러(?!\s?돌파)|환율|금값", part))  # 강해도 약해도 해석이 갈리는 것
-        side = 0
-        for w in re.findall(rf"{_FADE}|{_BAD}|{_GOOD}|{_HIGH}|{_LOW}|기대|재점화|재부각|격화|악화|인상|인하|{NEWS_UP}|{NEWS_DOWN}", part):
-            if re.fullmatch(_FADE, w):
-                side = -side if side or w != "둔화" else 0 if both else 1 if low else -1
-            elif w == "기대":
-                side = side or 1
-            elif w in ("재점화", "재부각", "격화", "악화"):
-                side = side or -1
-            elif w in ("인상", "인하"):
-                side = (1 if w == "인하" else -1) if low else side
-            elif re.fullmatch(_BAD, w):
-                side = -1
-            elif re.fullmatch(_GOOD, w):
-                side = side if both else 1
-            elif not both:
-                up = 1 if re.fullmatch(_HIGH, w) else -1 if re.fullmatch(_LOW, w) else _move_side(w)
-                side = up * (-1 if low else 1)
-        total += side
-    return (total > 0) - (total < 0)
-
-
-def _clause_side(why: str, word: str, rest: str) -> int:
-    """이유 뒤에 붙은 말의 방향. 지수나 반도체·기술주가 움직였을 때만 쓴다.
-    '긴장 고조에 국제유가 급등', '불안 속 반등'은 그 이유로 주가가 올랐다는 말이 아니라서 0(이유의 좋고 나쁨으로 판단)."""
-    who = rest[:re.search(NEWS_MOVE, rest).start()]
-    if re.match(NEWS_CHIP, rest):
-        return _move_side(rest)
-    if re.search(NEWS_ASSET, who) or word.startswith("속") and _tone(why):
-        return 0
-    plain = re.sub(r"일제히|일제|동반|나란히|소폭|사상|역대|큰\s?폭|으로|다시|또|약|급|주가|시장|투자\s?심리|투심|하루|이틀|사흘|나흘|\S{1,3}\s?거래일|연속|째|만에|이상|넘게|대|[\d.,%\s]", "", who)
-    return _move_side(rest) if not plain or re.search(r"지수|증시|나스닥|다우|S&P", who) or not _tone(why) else 0
-
-
-def news_reasons(title: str) -> list[dict]:
-    """제목이 말하는 이유만 뽑는다. why 이유 · conn 이어 주는 말 · chip 반도체·기술주 얘기인지 · side 그 부분의 방향.
-    예: '뉴욕증시, 미중 무역 휴전 연장에 상승 마감…산타랠리 기대감' → 미중 무역 휴전 연장 / 산타랠리 기대감"""
-    parts = [p.strip(" ,·:-") for p in re.split(r"…|\.{2,}|·{3}|⋯|—|;|\|", re.sub(r"\[[^\]]*\]", " ", _clean_title(title)))]
-    out = []
-    for i, part in enumerate(parts):
-        p = re.sub(r"^(?:美|미국?|뉴욕)\s?증시\s*[,:]?\s*", "", part)
-        got = None
-        for m in re.finditer(r"(에도|에|으로|(?<=기대|우려|여파|완화|둔화)로|하며|(?<=\s)속에?|(?<=\s)앞두고|(?<=\s)딛고)(?=\s)", p):
-            why, rest = p[:m.start()].strip(" ,"), p[m.end():].strip()
-            if re.match(rf".{{0,30}}(?:{NEWS_MOOD})\s?후퇴", rest):  # '고용 충격에 금리인상 기대 후퇴'는 통째로 이유다
-                break
-            if 2 <= len(why) <= 42 and re.search(NEWS_MOVE, rest) and not re.search(rf"(?:만|초반|연말|막판|오전|오후|장중|하루|전날|이날|사상|역대)$|^(?:{NEWS_MOVE})세?$", why):
-                word = m.group(1)
-                conn = "앞두고" if word == "앞두고" else "에도" if word in ("에도", "딛고") else "속" if word.startswith("속") and not _tone(why) else "에"
-                why = re.sub(r"(?<=[가-힣A-Z])[을를]$", "", why) if word in ("앞두고", "딛고") else why
-                got = {"why": why, "conn": conn, "chip": bool(re.match(NEWS_CHIP, rest)), "side": _clause_side(why, word, rest)}
-                break
-        if not got:
-            m = re.match(rf"(.{{2,40}}(?:{NEWS_MOOD}))(?:\s?({_FADE})|(?=\s|$|까지|도\s|[·,]))", p)
-            tail = parts[i + 1] if i + 1 < len(parts) else ""
-            if m:
-                why, fade = m.groups()
-                if fade:  # '우려 완화'까지 이유로 본다. '우려 덜며', '기대 꺾여'는 '우려 완화', '기대 후퇴'로 적는다
-                    why += " " + (fade if re.fullmatch(_FADE_NOUN, fade) else "완화" if _tone(why) < 0 else "후퇴")
-                head, mid, tail = why.partition("에 ")
-                got = {"why": _with_and(head, tail) if mid else why, "conn": "에", "chip": False, "side": 0}
-            elif i == 0 and 4 <= len(p) <= 32 and re.fullmatch(_MOVE_ONLY, tail) and not re.search(rf"\d%|{NEWS_MOVE}|(?:다|까|요|네|죠)$", p):
-                got = {"why": p, "conn": "에", "chip": False, "side": _move_side(tail)}
-        if got:
-            got["why"] = _plain_words(got["why"])
-            if got["why"] not in [x["why"] for x in out]:
-                out.append(got)
-    return out
-
-
-def news_kind(title: str) -> str:
-    """wrap: 뉴욕증시 마감 기사 · chip: 미국 반도체주가 왜 움직였는지 나온 기사 · '': 쓰지 않음"""
-    t = _clean_title(title)
-    if re.search(NEWS_OTHER, t) or not re.search(NEWS_MOVE + "|마감", t):
-        return ""
-    if re.search(NEWS_EARLY, t) and not re.search(r"마감|마쳐|브리핑\]", t):
-        return ""
-    if re.search(NEWS_INDEX, t):
-        return "wrap"
-    return "chip" if re.search(r"월가|美|미국|뉴욕", t) and any(r["chip"] and r["side"] for r in news_reasons(title)) else ""
-
-
-def news_side(title: str) -> int:
-    """제목이 말하는 지수 방향. 혼조이거나 알 수 없으면 0."""
-    t = re.sub(r"\[[^\]]*\]", " ", _clean_title(title))
-    if "혼조" in t:
-        return 0
-    for rx in (rf"({NEWS_UP}|{NEWS_DOWN})세?로?\s*(?:마감|마쳐)", rf"일제히[^…]{{0,8}}?({NEWS_UP}|{NEWS_DOWN})"):
-        for m in re.finditer(rx, t):
-            if not re.search(rf"(?:{NEWS_ASSET})[가이은는]?[\d.,%\s]*$", t[:m.start()]):  # '국제유가 급락 마감'은 지수 이야기가 아니다
-                return _move_side(m.group(1))
-    return 0
-
-
-def _same_topic(a: str, b: str) -> bool:
-    ga, gb = ({x[i:i + 2] for i in range(len(x) - 1)} for x in (re.sub(rf"\W|{NEWS_MOOD}", "", s) for s in (a, b)))
-    return bool(ga and gb) and len(ga & gb) / min(len(ga), len(gb)) >= 0.3
-
-
 # ---- 미국 매체(WSJ) 영어 제목은 주제만 알아본다: 한국 기사와 같은 이야기를 하는지 맞춰 보는 용도 ----
-_KR_TECH = r"AI|반도체|엔비디아|기술[주株·]|빅테크|오라클|젠슨"
-NEWS_THEMES = (  # 이름 · 영어 제목에서 찾을 말 · 한국 제목에서 찾을 말
-    ("무역", r"\btariffs?\b|\btruce\b|\btrade (?:war|deal|talks?|tensions?|fears?|pact)|\bexport[- ](?:bill|curbs?|controls?|ban|rules?)", r"무역|관세|휴전|수출\s?(?:통제|규제)"),
-    ("반도체", r"\bchips?\b|semiconductor|nvidia", _KR_TECH),
-    ("AI", r"\bAI\b|openai", _KR_TECH),
-    ("기술주", r"\btech\b", _KR_TECH),
-    ("금리·물가", r"\bfed\b|\brates?\b|\byields?\b|treasur|inflation|hawkish", r"금리|긴축|연준|Fed|빅스텝|국채|물가|인플레|CPI|PCE|PPI"),
-    ("유가·중동", r"\boil\b|crude|\biran\b|hormuz|mideast|middle east", r"유가|이란|중동|호르무즈|종전"),
-    ("고용", r"\bjobs?\b|payrolls?|unemployment|hiring", r"고용|실업|일자리"),
-    ("산타랠리", r"\bsanta\b", r"산타"),
-    ("기업 실적", r"\bearnings\b", r"실적"),
-    ("신용·은행", r"\bcredit\b|\bbanks?\b|\bdebt\b", r"신용|은행|부채|자금\s?조달"),
-)
-US_UP = r"\b(?:ris|rall|climb|gain|advanc|jump|surg|soar|higher|rebound|extend)\w*"
-US_DOWN = r"\b(?:fall|fell|drop|slip|slid|sink|sank|tumbl|lower|declin|plung|retreat|slump|sell-?off)\w*"
-
-
-def us_wrap_side(title: str) -> int | None:
-    """미국 증시 마감 기사 제목이면 방향(1 오름 · -1 내림 · 0 섞임), 아니면 None."""
-    if not re.search(r"\bstocks?\b|S&P|\bDow\b|\bNasdaq\b|\bWall Street\b", title, re.I) or re.search(
-            r"\b(?:asia\w*|europe\w*|japan\w*|nikkei|ftse|chinese|hong kong|india\w*|korea\w*|futures|opinion|week ahead)\b|^(?:why|how|what|is|are|can|should)\b|"
-            r"\b(?:china|bank|energy|oil|defense|cruise|airline|retail|crypto|gold|mining|drug|biotech|solar|auto|small-cap|dividend) stocks?\b", title, re.I):
-        return None
-    if re.search(r"\bmixed\b", title, re.I):
-        return 0
-    up, down = re.search(US_UP, title, re.I), re.search(US_DOWN, title, re.I)
-    if up or down:
-        return bool(up) - bool(down)
-    return 0 if re.search(r"\b(?:swing|edge|clos|end|choppy|steady)\w*", title, re.I) else None
-
-
-def is_chip_clue(title: str) -> bool:
-    """미국 반도체 소식인지. 반도체만 따로 움직였는데 마감 기사에 이유가 없을 때 단서로 보여 준다."""
-    t = _clean_title(title)
-    return bool(re.search(r"반도체|엔비디아", t) and re.search(r"트럼프|美|미국|미·?중|수출\s?(?:통제|규제)|엔비디아", t) and not re.search(NEWS_OTHER, t))
-
-
-def digest_news(items: list[dict], spx: float, sox: float | None = None, start: float = 0.0) -> dict:
-    """그날 기사들에서 지수의 이유(최대 2개), 반도체의 이유, 보여 줄 기사를 고른다. 마감 기사가 없으면 빈 값."""
-    wraps, chips, us = [], [], []
-    for it in items:
-        if it["ts"] < start - 600:
-            continue
-        if it["src"] == "WSJ":
-            if (us_wrap_side(it["title"]) or 0) * spx > -0.3 and us_wrap_side(it["title"]) is not None:
-                us.append(it)
-            continue
-        kind = news_kind(it["title"])
-        if kind == "wrap" and news_side(it["title"]) * spx > -0.3:
-            rs = news_reasons(it["title"])
-            wraps.append((it, [r for r in rs if not (r["chip"] and r["side"])], [r for r in rs if r["chip"] and r["side"]]))
-        elif kind == "chip":
-            chips.append((it, [r for r in news_reasons(it["title"]) if r["chip"] and r["side"]]))
-    us = sorted(us, key=lambda i: -i["ts"])[:2]
-    if not wraps:
-        return {"why": [], "chip": None, "mixed": False, "used": [], "clue": None, **_compare_us(us, "")} if us else {}
-    wraps.sort(key=lambda w: (-min(len(w[1]), 2), -min(len(w[2]), 1), "[속보]" in w[0]["title"], w[0]["ts"]))
-    main, why, chip_in = wraps[0]
-    used, chip, chip_src = [main], None, None
-    for it, _, cs in wraps:
-        if cs and not chip:
-            chip, chip_src = cs[0], it
-    for it, cs in chips:
-        if cs and (not chip or not why):
-            chip, chip_src = cs[0], it
-    if not why and chip_in:
-        why, chip = [chip_in[0]], None
-    if len(why) == 1 and why[0]["conn"] == "에":
-        for it, more, _ in wraps[1:]:
-            extra = [r for r in more if r["conn"] == "에" and not _same_topic(r["why"], why[0]["why"])]
-            if extra:
-                why = why + extra[:1]
-                used.append(it)
-                break
-    if chip and any(_same_topic(chip["why"], r["why"]) for r in why):
-        chip = None
-    if chip and chip_src not in used:
-        used.append(chip_src)
-    clue = None
-    if not chip and _chips_apart(spx, sox):
-        clue = max((i for i in items if is_chip_clue(i["title"]) and i not in used), key=lambda i: i["ts"], default=None)
-    return {"why": why[:2], "chip": chip, "mixed": "혼조" in main["title"], "used": used, "clue": clue,
-            **_compare_us(us, " ".join(i["title"] for i in used))}
-
-
-def _compare_us(us: list[dict], kr_titles: str) -> dict:
-    """WSJ 제목의 주제를 한국 기사 제목과 겹치는 것(same)과 WSJ에만 있는 것(more)으로 나눈다."""
-    seen, shown = set(), []
-    for i in us:
-        new = {name for name, en, _ in NEWS_THEMES if re.search(en, i["title"], re.I)} - seen
-        seen |= new
-        shown += [i] if new else []  # 새 주제를 말한 기사만 보여 준다
-    same = [name for name, _, kr in NEWS_THEMES if name in seen and re.search(kr, kr_titles)]
-    return {"us": shown or us[:1], "us_same": same, "us_more": [name for name, _, _ in NEWS_THEMES if name in seen and name not in same]}
-
-
-def _chips_apart(spx: float, sox: float | None) -> bool:
-    return sox is not None and abs(spx) >= 0.2 and abs(sox) >= 0.3 and spx * sox < 0
 
 
 # ==================== 이유와 그날 숫자를 맞춰 보기 ====================
-def _with_and(a: str, b: str) -> str:
-    """받침에 맞춰 '과/와'로 잇는다. 한글로 끝나지 않으면 쉼표."""
-    c = ord(a[-1]) - 0xAC00
-    return f"{a}{'과' if c % 28 else '와'} {b}" if 0 <= c < 11172 else f"{a}, {b}"
-
-
-def _listed(names: list[str]) -> str:
-    """'무역, 산타랠리를'처럼 받침에 맞는 을/를까지 붙인다."""
-    c = ord(names[-1][-1]) - 0xAC00
-    return ", ".join(names) + ("을" if 0 <= c < 11172 and c % 28 else "를")
-
-
-def _us_line(news: dict) -> str:
-    same, more = news.get("us_same") or [], news.get("us_more") or []
-    if same:
-        return f"미국 WSJ도 제목에서 {_listed(same)} 들었" + (f"고, {_listed(more)} 함께 적었습니다." if more else "습니다.")
-    return f"다만 미국 WSJ는 제목에서 {_listed(more)} 들어, 한국 기사와 이유가 다릅니다." if more else ""
-
-
-NEWS_TOPICS = (
-    ("chip", r"반도체|(?<!오픈)AI|엔비디아|마이크론|오픈AI|브로드컴|오라클|코어위브|젠슨|수출\s?통제|수출\s?규제"),
-    ("tech", r"기술[주株·]|빅테크|나스닥"),
-    ("rate", r"금리|긴축|연준|Fed|FOMC|매파|비둘기|빅스텝|국채|물가|인플레|CPI|PCE|PPI"),
-    ("oil", r"유가|원유|이란|중동|호르무즈"),
-    ("trade", r"무역|관세|휴전|희토류|미·?중"),
-)
-
-
-def news_comment(news: dict, spx: float, sox: float | None, qqq: float | None, y_prev: float | None, y_now: float | None, oil: float | None) -> str:
-    """뉴스가 꼽은 이유 + 같은 날 숫자가 그 이유와 맞는지. 이유가 없으면 빈 글."""
-    why, chip = news.get("why") or [], news.get("chip")
-    if not why:
-        if not (news.get("us_same") or news.get("us_more")):
-            return ""
-        moved = [f"{name} {abs(v):.2f}% {'올랐' if v > 0 else '내렸'}" for name, v in (("S&P 500은", spx), ("반도체(SOX)는", sox)) if v is not None]
-        lack = "한국 마감 기사 제목에는 이유가 없고," if news["used"] else "한국 마감 기사는 찾지 못했고,"
-        return f"{lack} 미국 WSJ는 제목에서 {_listed(news['us_same'] + news['us_more'])} 들었습니다. {'고, '.join(moved)}습니다."
-    # 제목이 말한 방향(없으면 이유의 좋고 나쁨)이 S&P 500과 반대면 '때문에'가 아니라 '속에도'로 적는다
-    against = [abs(spx) >= 0.15 and not news["mixed"] and (r["side"] or _tone(r["why"])) * spx < 0 for r in why]
-    names = [r["why"] for r, no in zip(why, against) if r["conn"] == why[0]["conn"] and no == against[0]]
-    cause = _with_and(*names) if len(names) == 2 else names[0]
-    if news["mixed"] or abs(spx) < 0.15:
-        link = {"에": " 속에", "속": " 속에", "에도": "에도", "앞두고": " 앞두고"}[why[0]["conn"]]
-        out = [f"{cause}{link} " + (f"지수가 엇갈렸습니다(S&P 500 {spx:+.2f}%)." if news["mixed"] else f"S&P 500은 거의 제자리였습니다({spx:+.2f}%).")]
-    else:
-        link = {"에": " 속에도" if against[0] else "에", "속": " 속에", "에도": "에도", "앞두고": " 앞두고"}[why[0]["conn"]]
-        out = [f"{cause}{link} S&P 500이 {abs(spx):.2f}% {'올랐' if spx > 0 else '내렸'}습니다."]
-    # '금리 인상에도 올랐다'처럼 오르내린 이유가 아닌 문장에는 '이유'라고 붙이지 않는다
-    out[0] = ("언론 보도: " if against[0] or why[0]["conn"] in ("에도", "속") else "언론이 꼽은 이유: ") + out[0]
-    if _us_line(news):
-        out.append(_us_line(news))
-    text, up = "·".join(names), spx > 0
-    good, bad, soft, more = [], [], [], []
-    sox_done = tech_done = False
-    if chip and sox is not None and abs(sox) >= 0.2 and chip["side"] * sox > 0:
-        how = "거꾸로 " if spx * sox < 0 else "더 크게 " if abs(sox) >= abs(spx) + 0.5 else ""
-        out.append(f"반도체(SOX {sox:+.2f}%)는 {chip['why']}에 {how}{'올랐' if sox > 0 else '내렸'}습니다.")
-        sox_done = True
-    elif _chips_apart(spx, sox):
-        out.append(f"다만 반도체(SOX {sox:+.2f}%)는 거꾸로 {'올랐' if sox > 0 else '내렸'}는데, 마감 기사 제목에는 그 이유가 없습니다.")
-        sox_done = True
-    found = sorted((m.start(), key) for key, rx in NEWS_TOPICS for m in [re.search(rx, text)] if m) if why[0]["conn"] in ("에", "속") and not against[0] else []
-    for at, key in found:
-        part = re.split(r"[·,]", text[at:])[0]
-        if key in ("chip", "tech", "trade"):
-            # 기술주 얘기는 나스닥(QQQ)으로, 반도체·무역 얘기는 반도체(SOX)로 맞춰 본다. AI는 둘 중 하나만 맞아도 맞는 것으로 본다.
-            if tech_done if key == "tech" else sox_done:
-                continue
-            semi, tech = ("반도체(SOX", sox, "가"), ("나스닥(QQQ", qqq, "이")
-            ai = key == "chip" and re.search(r"(?<!오픈)AI", text)
-            seen = [x for x in ([tech] if key == "tech" else [semi, tech] if ai else [semi]) if x[1] is not None]
-            sox_done, tech_done = sox_done or key != "tech", tech_done or key == "tech" or bool(ai)
-            if news["mixed"] or abs(spx) < 0.3:
-                hit = next((x for x in seen if abs(x[1]) >= 0.5 and x[1] * _tone(part) > 0), None)
-                if hit:
-                    good.append(f"{hit[0]} {hit[1]:+.2f}%){hit[2]} {'크게 ' if abs(hit[1]) >= 2 else ''}{'올랐' if hit[1] > 0 else '빠졌'}")
-                continue
-            hit = next((x for x in seen if x[1] * spx > 0 and abs(x[1]) > abs(spx)), None)
-            if hit:
-                more.append(hit)
-            elif seen and key != "trade" and all(x[1] * (1 if up else -1) < abs(spx) - 0.2 for x in seen):
-                what = "기술주" if key == "tech" else "AI" if ai else "반도체"
-                x = seen[0]
-                did = "거의 그대로라" if abs(x[1]) < 0.15 else f"S&P 500보다 덜 {'올라' if up else '빠져'}" if x[1] * spx > 0 else f"거꾸로 {'내려' if up else '올라'}"
-                bad.append(f"{x[0]} {x[1]:+.2f}%){'는' if x[2] == '가' else '은'} {did}, {what} 때문만으로 보기는 어렵습니다")
-        elif key == "rate" and y_prev and y_now:
-            bp = (y_now - y_prev) * 100
-            want = -_tone(part) or (-1 if up else 1)
-            if abs(bp) < 3.0:
-                soft.append(f"10년 금리({y_now:.2f}%)는 거의 그대로라, 금리 쪽 이유는 숫자로 뚜렷하지 않습니다")
-            elif bp * want > 0:
-                good.append(f"10년 금리가 {y_prev:.2f}%에서 {y_now:.2f}%로 {'올랐' if bp > 0 else '내렸'}")
-            else:
-                bad.append(f"10년 금리는 오히려 {y_prev:.2f}%에서 {y_now:.2f}%로 {'올라' if bp > 0 else '내려'}, 금리만으로 설명되지는 않습니다")
-        elif key == "oil" and oil is not None and abs(oil) >= 1:
-            if oil * (-_tone(part) or (-1 if up else 1)) > 0:
-                good.append(f"유가(브렌트)가 {abs(oil):.1f}% {'올랐' if oil > 0 else '내렸'}")
-    if more:
-        who = "와 ".join(f"{x[0]} {x[1]:+.2f}%)" for x in sorted(more, key=lambda x: x[2] == "이")[:2])
-        good.insert(0, f"{who}{'이' if len(more) > 1 else more[0][2]} S&P 500보다 더 {'올랐' if up else '빠졌'}")
-    if good:
-        out.append(f"숫자로도 {'고, '.join(good)}습니다.")
-    if bad or soft:
-        out.append(f"{'또' if any(x.startswith('다만') for x in out) else '다만'} {(bad + soft)[0]}.")
-    return " ".join(out)
-
-
-def news_links(news: dict) -> list[dict]:
-    """코멘트에 쓴 기사들 (단서 기사는 맨 뒤에)."""
-    clue = [{**news["clue"], "tag": "반도체 단서: "}] if news.get("clue") else []
-    return [{**i, "tag": ""} for i in news.get("used", []) + news.get("us", [])] + clue
-
-
-NEWS_WHY_NOT = {
-    "open": "장이 끝나기 전이라 마감 기사가 아직 없어",
-    "ok": "마감 기사 제목에 이유가 나오지 않아",
-    "wait": "마감 기사를 아직 찾지 못해",
-    "late": "마감 기사가 언론사 목록에서 이미 사라져",
-    "down": "언론사 기사 목록에 연결되지 않아",
-}
-
-
-# ==================== 종합 분석: 뉴스 + 시장 숫자 + 신용 스프레드를 한 결론으로 ====================
+# ==================== 과거 기록으로 본 위험 색 ====================
 # S&P 500이 200일선에서 얼마나 떨어져 있나 × 하이일드(HY) 스프레드가 한 달 새 벌어졌나
 #   → 그 뒤 석 달(63거래일) 안에 S&P 500이 10% 넘게 빠진 적이 100번 중 몇 번인가 (2007-11–2026-09, 4,737거래일)
 # FRED는 최근 3년만 공개해서 신용은 채권 ETF(HYG÷IEI)의 4주 움직임으로 대신 셌다. 최근 3년은 실제 값과 93% 일치했다.
@@ -3372,7 +2992,6 @@ LINE_BAND = 2.0                     # 200일선 위아래 2% 안이면 갈림길
 HY_WIDER = 15.0                     # HY가 한 달 새 15bp 넘게 벌어지면 '나빠지는 중' (신용 진단의 '확대'와 같은 기준)
 BIG_FALL, BIG_FALL_ODDS = -1.5, 18  # 초록불 조건이어도 하루에 1.5% 넘게 빠진 날은 9번이 아니라 18번
 CREDIT_OLD_DAYS = 10                # 신용 값이 이보다 오래되면 쓰지 않는다
-CREDIT_NEWS = r"신용(?!\s?카드)|부실|부도|파산|디폴트|회사채|사모\s?대출|자금\s?(?:난|경색)"
 
 
 def _credit_line(credits: list[dict], price_day: str) -> tuple[str, dict | None]:
@@ -3401,59 +3020,33 @@ def _credit_line(credits: list[dict], price_day: str) -> tuple[str, dict | None]
     return f"{text} ({day} 기준)", hy
 
 
-def combine_view(spx: dict, q_alarm: tuple, credits: list[dict], news: dict) -> dict:
-    """뉴스·시장·신용을 한 결론으로 묶는다. 색은 과거 기록(DROP_ODDS)으로만 정하고, 뉴스는 왜 움직였는지 설명하는 데 쓴다."""
+def combine_view(spx: dict, q_alarm: tuple, credits: list[dict]) -> dict:
+    """S&P 500 위치와 신용 방향으로 과거 기록(DROP_ODDS)에서 위험 색을 정한다."""
     chg, line = spx["chg_pct"], spx["sma200"]
     credit, hy = _credit_line(credits, spx["last_date"])
     move = hy["chg_1m"] if hy else None
     wider = None if move is None else move >= HY_WIDER
     state = "" if move is None else "나빠지는 중" if wider else "나아지는 중" if move <= -HY_WIDER else "그대로"
 
-    # ① 뉴스·주가·신용이 서로 맞는지
-    why = news.get("why") or []
-    tone = 0 if not why or news.get("mixed") or why[0]["conn"] in ("속", "앞두고") else _tone(why[0]["why"]) or why[0]["side"]
     names = {"HY_OAS": "HY", "B_OAS": "Single-B", "CCC_OAS": "CCC"}
     over = [(names[s["key"]], s["danger"]) for s in FRED_CREDIT_SPECS for c in credits if hy and c.get("ok") and c["key"] == s["key"] and c["level"] == 2]
     high = "위험선" if over else "경계선" if hy and any(c.get("ok") and c["key"] in names and c["level"] == 1 for c in credits) else ""
-    calm = f"수준은 아직 {high} 위입니다." if high else "기업 부도 걱정으로 번진 흔적은 없습니다."
-    if abs(chg) < 0.15:
-        lead = "주가는 거의 제자리였"
-        fit = {"": "습니다.", "나아지는 중": f"고 신용은 나아지는 중이지만, {calm}" if high else "고 신용은 나아지는 중입니다.",
-               "그대로": f"고 신용도 그대로입니다. {calm}" if high else "고 신용도 그대로입니다.",
-               "나빠지는 중": "지만 신용은 나빠지는 중입니다. 채권 쪽이 먼저 조심하고 있습니다."}[state]
-    else:
-        lead = f"주가가 {'올랐' if chg > 0 else '내렸'}"
-        if tone:
-            lead = f"{'좋은' if tone > 0 else '나쁜'} 소식에{'' if tone * chg > 0 else '도'} {lead}"
-        if chg > 0:
-            fit = {"": "습니다.",
-                   "나아지는 중": f"고 신용도 나아지는 중이지만, {calm}" if high else "고 신용도 나아지는 중이라, " + ("시장이 악재를 버텨 내고 있습니다." if tone < 0 else "좋은 신호가 겹쳤습니다."),
-                   "그대로": f"고 신용은 그대로입니다. {calm}" if high else "고 신용은 그대로입니다. " + ("악재가 신용까지 번지지는 않았습니다." if tone < 0 else "서로 어긋나는 곳은 없습니다."),
-                   "나빠지는 중": "지만 신용은 나빠지는 중입니다. 채권 쪽은 아직 안심하지 않고 있습니다."}[state]
-        else:
-            fit = {"": "습니다.",
-                   "나아지는 중": f"지만 신용은 나아지는 중입니다. {calm}",
-                   "그대로": f"지만 신용은 그대로입니다. {calm}",
-                   "나빠지는 중": "고 신용도 나빠지는 중이라, " + ("호재도 힘을 쓰지 못하고 있습니다." if tone > 0 else "나쁜 신호가 겹쳤습니다.")}[state]
-    body = [lead + fit]
+    body = []
     if hy and not wider and chg <= -1.0 and hy["last_date"] < spx["last_date"]:
         body.append("신용 값은 하루 이틀 늦게 나와, 이날 충격은 아직 안 들어 있습니다.")
-    if hy and tone < 0 and re.search(CREDIT_NEWS, why[0]["why"]):
-        credit += " 언론이 말한 신용 걱정은 이 숫자에" + ("도 보입니다." if wider else " 아직 보이지 않습니다.")
     if not line:
         return {"light": "⚪", "head": "⚪ 200일선을 계산하지 못해 색을 정하지 않음", "body": " ".join(body), "credit": credit, "flip": ""}
 
-    # ② 200일선과의 거리 × 신용 방향 → 과거 기록 → 색
+    # ① 200일선과의 거리 × 신용 방향 → 과거 기록 → 색
     gap = (spx["val"] / line - 1) * 100
     where = "위" if gap >= LINE_BAND else "아래" if gap <= -LINE_BAND else "중간"
     odds = DROP_ODDS[where][wider]
     light = "⚪" if where == "중간" and wider is None else "🟢" if odds <= 10 else "🟡" if odds <= 30 else "🔴"
     spot = {"위": f"200일선보다 {gap:.1f}% 위에 있습니다.", "중간": f"200일선에 걸쳐 있습니다({gap:+.1f}%).", "아래": f"200일선보다 {-gap:.1f}% 아래에 있습니다."}[where]
-    link = "그래도 " if light == "🟢" and (chg <= -0.15 or wider) else "다만 " if light != "🟢" and chg > -0.15 and not wider and not high else ""
     usual = f"평소 {DROP_USUAL}번" + (f", 신용이 안 나빠졌으면 {DROP_ODDS[where][False]}번" if wider and where != "아래" else "")
-    body.append(f"{link}S&P 500은 {spot} {'주가와 신용이' if hy else '주가가'} 이랬던 날 뒤, 석 달 안에 10% 넘게 빠진 적은 과거 100번 중 {odds}번입니다({usual}).")
+    body.append(f"S&P 500은 {spot} {'주가와 신용이' if hy else '주가가'} 이랬던 날 뒤, 석 달 안에 10% 넘게 빠진 적은 과거 100번 중 {odds}번입니다({usual}).")
 
-    # ③ 초록불이어도 당장 조심할 일이 있으면 한 단계 낮춘다
+    # ② 초록불이어도 당장 조심할 일이 있으면 한 단계 낮춘다
     alarms = [("하루 낙폭이 큼", f"하루에 1.5% 넘게 빠진 날은 {BIG_FALL_ODDS}번으로 늘어", "낙폭이 잦아듦")] if chg <= BIG_FALL else []
     alarms += [q_alarm] if q_alarm else []
     alarms += [("신용 수준은 위험선 위", f"{n} 스프레드가 위험선({t:,.0f}bp) 위라", f"{n} {t:,.0f}bp 아래로 내려옴") for n, t in over]
@@ -3470,7 +3063,7 @@ def combine_view(spx: dict, q_alarm: tuple, credits: list[dict], news: dict) -> 
     also = "도" if (where, state) in (("위", "나아지는 중"), ("아래", "나빠지는 중")) else "은"
     head = f"{light} {flow}, " + (alarm[0] if alarm else f"신용{also} {state}" + (f"({'아직 ' if state == '나아지는 중' else ''}{high} 위)" if high else "") if state else "신용 값은 빠짐")
 
-    # ④ 색이 바뀌는 조건
+    # ③ 색이 바뀌는 조건
     name = "S&P 500" if spx.get("symbol", "^GSPC") == "^GSPC" else spx["symbol"]
     high, low, now = f"{name} {line * (1 + LINE_BAND / 100):,.0f}(200일선 +2%)", f"{line * (1 - LINE_BAND / 100):,.0f}(200일선 -2%)", f"지금 {move:+.0f}bp" if hy else ""
     worse, better = f"HY 한 달 변화 +15bp 이상({now})", f"HY 한 달 변화 +15bp 미만({now})"
@@ -3507,7 +3100,6 @@ def generate_daily_analysis(
     watch_tickers: list[str],
     price_map: dict,
     cal_rows: list[dict],
-    day_news: dict | None = None,
     credits: list[dict] | None = None,
 ) -> dict:
     idx_map = {x["key"]: x for x in indices if x.get("ok")}
@@ -3531,13 +3123,9 @@ def generate_daily_analysis(
     sox = idx_map.get("SOX")
     us10y = mac_map.get("US10Y")
     vix = mac_map.get("VIX")
-    brent = mac_map.get("BRENT")
 
     q_spot, q_chg, _, q_s, q_l = core_data["QQQ"]
     q_al = q_s["alert_line"] or q_l["alert_line"]
-    q_below_alert = q_al is not None and q_spot < q_al
-    q_p = price_map.get("QQQ")
-    q_sma200 = q_p["sma200"] if q_p and "sma200" in q_p else None
 
     up_sec = [s for s in sectors if s["chg_pct"] > 0]
     dn_sec = [s for s in sectors if s["chg_pct"] < 0]
@@ -3546,27 +3134,16 @@ def generate_daily_analysis(
 
     spx_chg = spx["chg_pct"]
     sox_chg = sox["chg_pct"] if sox else 0.0
-    spx_spot = ""
-    if spx["sma50"] and spx["sma200"]:
-        above = (spx["val"] >= spx["sma50"], spx["val"] >= spx["sma200"])
-        was = (not spx["prev_sma50"] or spx["prev"] >= spx["prev_sma50"], not spx["prev_sma200"] or spx["prev"] >= spx["prev_sma200"])
-        spx_spot = "동시에 되찾았" if all(above) and not any(was) else "위에 있" if all(above) else "사이에 있" if any(above) else "아래에 있"
-
     divergences = []
-    semi_div = False
     if sox:
         if spx_chg > 0.2 and sox_chg < -0.2:
-            semi_div = True
             divergences.append(f"지수는 상승(S&P {spx_chg:+.2f}%)했으나 반도체(SOX {sox_chg:+.2f}%)만 하락하는 엇박자 발생")
         elif spx_chg - sox_chg >= 1.2:
-            semi_div = True
             divergences.append(f"지수 대비 반도체(SOX {sox_chg:+.2f}%)의 상대 약세 뚜렷")
         elif sox_chg - spx_chg >= 1.5 and sox_chg > 0:
             divergences.append(f"반도체(SOX {sox_chg:+.2f}%)가 지수 상승을 강하게 선도")
 
-    rate_vix_div = False
     if vix and us10y and vix["val"] < 18.0 and us10y["val"] >= 4.90:
-        rate_vix_div = True
         streak_txt = f" ({us10y['over5_streak']}거래일 연속 5%↑)" if us10y.get("over5_streak", 0) >= 2 else ""
         divergences.append(f"공포지수(VIX {vix['val']:.1f})는 차분하지만 미국 10년 금리가 {us10y['val']:.2f}%{streak_txt}로 높아 부담 지속")
 
@@ -3574,57 +3151,9 @@ def generate_daily_analysis(
         divergences.append(f"신용 시장: {credit_diag['regime']} — {credit_diag['trend_txt'].replace('**', '')}")
 
     n_sec = len(sectors)
-    q_risk, q_alarm = "", qqq_alarm(q_spot, q_s, q_al)
-    if q_below_alert:
-        q_risk = f"QQQ는 하락 주의선(${q_al:,.1f}) 아래라 하루 움직임이 커지기 쉽습니다."
+    q_alarm = qqq_alarm(q_spot, q_s, q_al)
 
-    # ---- 뉴스 한 줄 · 시장 한 줄 · 신용까지 묶은 결론 ----
-    news = digest_news(day_news["items"], spx_chg, sox_chg if sox else None, day_news["start"]) if day_news else {}
-    y_now = us10y["val"] if us10y else None
-    y_prev = y_now / (1 + us10y["chg_pct"] / 100) if us10y else None
-    news_part = news_comment(news, spx_chg, sox_chg if sox else None, q_chg, y_prev, y_now, brent["chg_pct"] if brent else None)
-    many = max(len(up_sec), len(dn_sec))
-    sec_scope = f"{'' if n_sec == len(SECTOR_ETFS) else '조회된 '}{n_sec}개 섹터"
-    moved = "" if news_part else f"S&P 500이 {abs(spx_chg):.2f}% {'올랐' if spx_chg >= 0 else '내렸'}습니다."
-    bits = []
-    if n_sec:
-        bits.append((f"{sec_scope}가 모두 " if many == n_sec else f"{sec_scope} 중 {many}개가 ") + ("올랐" if len(up_sec) >= len(dn_sec) else "내렸"))
-    if spx_spot:
-        bits.append(f"S&P 500은 50일선·200일선{'을' if '되찾' in spx_spot else ''} {spx_spot}")
-    load = ["QQQ 200일선 아래"] if q_sma200 and q_spot < q_sma200 and spx["sma200"] and spx["val"] >= spx["sma200"] else []
-    load += [f"미국 10년 금리 {us10y['val']:.2f}%"] if us10y and us10y["val"] >= 4.9 else []
-    load += [f"브렌트유 ${brent['val']:.0f}"] if brent and brent["val"] >= 85 else []
-    load += [f"공포지수 {vix['val']:.0f}"] if vix and vix["val"] >= 20 else []
-    load += [f"반도체 약세(SOX {sox_chg:+.2f}%)"] if semi_div and "SOX" not in news_part else []
-    market = "고, ".join(bits) + "습니다." if bits else ""
-    market = " ".join(x for x in (moved, market, f"부담은 {', '.join(load)}입니다." if load else "", q_risk) if x)
-    view = combine_view(spx, q_alarm, credits or [], news)
-
-    q_until = f"{int(q_s['expiry'][5:7])}/{int(q_s['expiry'][8:10])}까지" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", q_s["expiry"]) else "1–2주 안"
-    base_case = f"옵션이 보는 QQQ 범위는 {q_until} ${q_s['em_low']:,.0f}–${q_s['em_high']:,.0f}입니다. 과거에는 4번 중 3번꼴로 이 안에서 끝났습니다."
-    base_case += " 반도체 약세가 이어지는지도 함께 보세요." if semi_div else ""
-
-    risk_triggers = []
-    if us10y and us10y["val"] >= 4.9:
-        risk_triggers.append(f"10년 금리({us10y['val']:.2f}%) 추가 상승")
-    if semi_div:
-        risk_triggers.append("반도체 2차 하락 확산")
-    if brent and brent["val"] >= 85:
-        risk_triggers.append(f"브렌트유(${brent['val']:.1f}) 재급등")
-    if credit_diag.get("ok") and credit_diag["level"] >= 1:
-        risk_triggers.append("신용 스프레드(HY·Single-B) 추가 확대")
-    if not risk_triggers:
-        risk_triggers.append("예상 밖 물가·정책 악재 출회")
-    bear_tail = "QQQ 하락 폭이 더 커질 수 있습니다." if q_risk else (f"QQQ가 하락 주의선(${q_al:,.1f}) 아래로 내려가면 하루 움직임이 커질 수 있습니다." if q_al is not None else "QQQ의 하루 움직임이 커질 수 있습니다.")
-    bear_case = f"{' 또는 '.join(risk_triggers)} 시 {bear_tail}"
-
-    flip_conds = []
-    if q_sma200:
-        flip_conds.append(f"QQQ 200일선(${q_sma200:,.1f}) {'회복' if q_spot < q_sma200 else '이탈'}")
-    if us10y:
-        flip_conds.append("미 10년 금리 5.0% 아래 이틀 연속 마감" if us10y["val"] >= 4.95 else "미 10년 금리 5.0% 재돌파 여부")
-    if q_al is not None:
-        flip_conds.append(f"QQQ 주의선(${q_al:,.1f}) {'회복' if q_below_alert else '방어'} 여부")
+    view = combine_view(spx, q_alarm, credits or [])
 
     above_all, between_ma, below_all, short_only = [], [], [], []
     for sym in watch_tickers:
@@ -3646,12 +3175,6 @@ def generate_daily_analysis(
         "n_sec": n_sec,
         "can_judge_div": bool(sox and vix and us10y),
         "view": view,
-        "news": news,
-        "news_part": news_part,
-        "market": market,
-        "base_case": base_case,
-        "bear_case": bear_case,
-        "flip_conds": " · ".join(flip_conds),
         "next_events": next_ev_str,
         "up_cnt": len(up_sec),
         "dn_cnt": len(dn_sec),
@@ -3815,17 +3338,10 @@ def build_structured_briefing(
         f"📌 [미국장 마감 데이터 자동 브리핑 | 정규장 기준: {price_date} (시간외 미반영 · 15분 지연)]",
         f"   옵션 기준: {opt_source_str} | 생성: {now_str}",
         "",
-        f"■ 종합 분석: {analysis['view']['head']}",
+        f"■ 과거 기록으로 본 위험 색: {analysis['view']['head']}",
         analysis["view"]["body"],
-        *[f"· {name}: {text}" for name, text in (("뉴스", analysis["news_part"]), ("시장", analysis["market"]), ("신용", analysis["view"]["credit"])) if text],
-        *[f"· 기사: {i['tag']}{i['title']} ({i['src']}) {i['link']}" for i in news_links(analysis["news"])],
-        "",
-        *([f"· 색이 바뀌는 조건: {analysis['view']['flip']}"] if analysis["view"]["flip"] else []),
-        f"· 기본 시나리오: {analysis['base_case']}",
-        f"· 반대 시나리오: {analysis['bear_case']}",
-        f"· 판단 바꿀 조건: {analysis['flip_conds']}",
         f"· 다음 판정 일정: {analysis['next_events']}",
-        *([f"· 확인 못한 항목(결론 미반영): {', '.join(analysis['missing'])}"] if analysis["missing"] else []),
+        *([f"· 확인 못한 항목: {', '.join(analysis['missing'])}"] if analysis["missing"] else []),
         "",
         "■ 1. 지수 · 환율 · 거시 신호등",
         " · 미국 지수: " + (" / ".join([f"{x['label']} {x['val_str']}({x['chg_pct']:+.2f}%)" for x in valid_idx]) if valid_idx else "확인 못함"),
@@ -5354,12 +4870,12 @@ def ask_earning_lines(symbol: str, events: list[dict]) -> list[str]:
 
 
 def ask_market_lines(price_map: dict, macros: list[dict], credits: list[dict], q_alarm: tuple) -> list[str]:
-    """브리핑 탭 맨 위 종합 분석과 거시 숫자를 글로 (뉴스는 AI가 찾게 둔다)."""
+    """브리핑 탭의 위험 색과 거시 숫자를 글로 (뉴스는 AI가 찾게 둔다)."""
     spx = next((x for x in parse_specs_from_batch(price_map, INDEX_SPECS[:1]) if x.get("ok")), None)
     out = []
     if spx:
-        v = combine_view(spx, q_alarm, credits, {})
-        out += [f"앱 종합 분석(S&P 500 기준): {v['head']}. {v['body'].replace('주가', '지수')}", f"신용: {v['credit']}"]
+        v = combine_view(spx, q_alarm, credits)
+        out += [f"과거 기록으로 본 위험 색(S&P 500 기준): {v['head']}. {v['body'].replace('주가', '지수')}", f"신용: {v['credit']}"]
     got = [f"{m['label']} {m['val_str']}" for m in macros if m.get("ok")]
     return out + (["거시: " + " · ".join(got)] if got else [])
 
@@ -5587,7 +5103,7 @@ if menu not in ("📅 주요일정", "📊 실적"):
             st.markdown(render_macro_cards_html(all_risk_indicators), unsafe_allow_html=True)
             st.markdown(
                 f"- **QQQ 옵션이 보는 범위:** 단기 {range_text(q_s)} {until_text(q_s)} · 중장기 {range_text(q_l)} {until_text(q_l)}\n"
-                f"- **QQQ 하락 주의선:** `{q_al_lbl}` ({q_cush_txt}). 지수는 이 아래에서 다음 날 움직임이 약 33% 더 컸습니다. 브리핑 종합 분석의 조건으로만 씁니다."
+                f"- **QQQ 하락 주의선:** `{q_al_lbl}` ({q_cush_txt}). 지수는 이 아래에서 다음 날 움직임이 약 33% 더 컸습니다. 브리핑 위험 색의 조건으로만 씁니다."
             )
 
 
@@ -5640,18 +5156,19 @@ if menu == "📰 브리핑" and show_last:
     kr_markets = parse_specs_from_batch(price_map, KR_MARKET_SPECS)
     sectors = parse_sectors_from_batch(price_map)
 
-    written = load_auto_briefing()
-    written = written if written and written["day"] == price_date else None  # 다른 날 결론은 보여 주지 않는다
-    day_news = None
-    if not written:  # 결론이 아직 없을 때만 기사 제목에서 이유를 뽑는다
-        with st.spinner("📰 마감 기사를 찾는 중입니다…"):
-            day_news = fetch_market_news(price_date)
-    analysis = generate_daily_analysis(indices, macro_data, credit_diag, sectors, core_data, watch_tickers, price_map, cal_rows, day_news, credit_data)
+    latest, closed_day = load_auto_briefing(), last_closed_day()
+    written = latest if latest and latest["day"] >= closed_day else None
+    analysis = generate_daily_analysis(indices, macro_data, credit_diag, sectors, core_data, watch_tickers, price_map, cal_rows, credit_data)
+
+    st.markdown(auto_briefing_html(written) if written else briefing_wait_html(closed_day), unsafe_allow_html=True)
+    if latest and not written:
+        with st.expander(f"📝 지난 결론 보기 (미국 {md_text(latest['day'])} 장)", expanded=False):
+            st.markdown(auto_briefing_html(latest), unsafe_allow_html=True)
 
     if not analysis["ok"]:
         st.error(
             "⛔ 야후에서 S&P 500 또는 QQQ 시세를 받지 못했습니다. 잘못된 결론을 막기 위해 "
-            "오늘의 결론·시나리오·복사용 브리핑을 만들지 않았습니다. 1–2분 뒤 맨 위 🔄 새로고침을 눌러 주세요."
+            "위험 색과 복사용 브리핑을 만들지 않았습니다. 1–2분 뒤 맨 위 🔄 새로고침을 눌러 주세요."
         )
         st.markdown(
             f"- **확인 못한 항목:** {', '.join(analysis['missing'])}\n"
@@ -5663,33 +5180,20 @@ if menu == "📰 브리핑" and show_last:
         st.stop()
 
     view = analysis["view"]
-    if written:
-        st.markdown(auto_briefing_html(written), unsafe_allow_html=True)
-    no_news = "" if written or analysis["news_part"] else f'{NEWS_WHY_NOT[day_news["state"]]} 뉴스는 빼고 봤습니다.' + (" 15분쯤 뒤에 다시 열면 기사가 붙습니다." if day_news["state"] == "wait" else "")
-    box_rows = "".join(
-        f'<div style="margin-top:7px;">{icon} <b style="color:#7dd3fc;">{name}</b> {html.escape(text)}</div>'
-        for icon, name, text in (("📰", "뉴스", analysis["news_part"] or no_news), ("📊", "시장", analysis["market"]), ("💳", "신용", view["credit"])) if text
-    )
-    box_links = "".join(
-        f'<div>📰 {i["tag"]}<a href="{html.escape(i["link"])}" target="_blank" rel="noopener" style="color:#7dd3fc; text-decoration:none;">{html.escape(i["title"])} ↗</a> '
-        f'<span style="color:#94a3b8;">({i["src"]} {kst_text(i["ts"], "%m/%d %H:%M")})</span></div>'
-        for i in news_links(analysis["news"])
-    )
     box_color = {"🟢": "#22c55e", "🟡": "#facc15", "🔴": "#ef4444"}.get(view["light"], "#94a3b8")
-    calc = st.expander("🚦 앱이 계산한 위험 색과 시나리오", expanded=False) if written else st.container()  # 결론이 있으면 계산값은 접어 둔다
+    calc = st.expander(f"🚦 과거 기록으로 본 위험 색: {view['head']}", expanded=False)
     calc.markdown(
         f'<div class="conclusion-box" style="border-left-color:{box_color};">'
         f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">'
-        f'{"🚦 과거 기록으로 본 위험 색" if written else "🧩 종합 분석"} ({html.escape(price_date)} 정규장{" · 조기 마감" if price_date in US_EARLY_CLOSE else ""} · {"" if written else "뉴스 + "}시장 + 신용)</div>'
+        f'🚦 과거 기록으로 본 위험 색 ({html.escape(price_date)} 정규장{" · 조기 마감" if price_date in US_EARLY_CLOSE else ""} · 200일선 + 신용)</div>'
         f'<div style="font-size:17px; font-weight:800; line-height:1.45; margin-bottom:5px;">{html.escape(view["head"])}</div>'
         f'<div>{html.escape(view["body"])}</div>'
-        f'<div style="margin-top:9px; padding-top:3px; border-top:1px solid #334155; font-size:13.5px; line-height:1.6;">{box_rows}</div>'
-        f'<div style="font-size:12px; margin-top:8px; line-height:1.55;">{box_links}</div>'
-        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ 색은 2007–2026년 기록으로 정{"합니다" if written else "하고, 뉴스 이유는 기사 제목에서 뽑았습니다"}. 앞날을 맞힌다는 뜻은 아닙니다.</div>'
+        f'<div style="margin-top:7px; font-size:13.5px;"><b style="color:#7dd3fc;">색이 바뀌는 조건</b> {html.escape(view["flip"] or "200일선을 계산하지 못했습니다")}</div>'
+        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ 색은 2007–2026년 기록으로 정합니다. 앞날을 맞힌다는 뜻은 아닙니다.</div>'
         f'</div>',
         unsafe_allow_html=True,
     )
-    with st.expander("📖 종합 분석 색은 이렇게 정합니다", expanded=False):
+    with st.expander("📖 위험 색은 이렇게 정합니다", expanded=False):
         odds_row = lambda k: " | ".join(f"{'🟢' if DROP_ODDS[k][w] <= 10 else '🟡' if DROP_ODDS[k][w] <= 30 else '🔴'} {DROP_ODDS[k][w]}번" for w in (False, True))
         st.markdown(
             f"""
@@ -5704,20 +5208,13 @@ if menu == "📰 브리핑" and show_last:
             - **신용이 나빠지는 중:** 하이일드(HY) 스프레드가 한 달 새 15bp 넘게 벌어진 때입니다. 과거에는 높고 낮음보다 벌어지는 중인지가 더 도움이 됐습니다.
             - **빨간불은 팔라는 신호가 아닙니다.** 석 달 뒤 평균 수익은 🟢 +2.7% · 🟡 +2.9% · 🔴 +2.0%로 비슷했고, 크게 흔들린 적이 많았을 뿐입니다. 한꺼번에 사지 않는 데 쓰세요.
             - **색은 자주 바뀝니다.** 한 색이 보통 5거래일쯤 갔습니다. 초록불 뒤에 크게 빠진 적도 있습니다.
-            - **뉴스는 색을 바꾸지 않습니다.** 왜 움직였는지만 설명합니다. 과거 기사 기록이 없어 시험해 보지 못했습니다.
+            - **뉴스는 색에 들어가지 않습니다.** 뉴스 판단은 맨 위 최종 결론에 있습니다.
             - FRED가 최근 3년만 공개해서, 그 전 신용은 채권 ETF(HYG·IEI) 움직임으로 대신 셌습니다.
             """
         )
 
-    calc.markdown(
-        f"- **색이 바뀌는 조건:** {view['flip'] or '200일선을 계산하지 못했습니다'}\n"
-        f"- **기본 시나리오:** {analysis['base_case']}\n"
-        f"- **반대 시나리오:** {analysis['bear_case']}\n"
-        f"- **판단을 바꿀 조건:** {analysis['flip_conds']}\n"
-        f"- **다음 판정 이벤트:** {analysis['next_events']}"
-    )
     if analysis["missing"]:
-        st.warning(f"⚠️ 확인 못한 항목이 있어 결론에 반영하지 않았습니다: {', '.join(analysis['missing'])}")
+        st.warning(f"⚠️ 확인 못한 항목이 있습니다: {', '.join(analysis['missing'])}")
 
     # 신용 스프레드 3단 방화벽 정밀 분석 패널 (수치 + 해석 + 90일 추이 차트)
     st.markdown("##### 💳 신용 스프레드 정밀 분석 (HY 전체 · Single-B · CCC 3단 방화벽)")
@@ -5815,7 +5312,7 @@ if menu == "📰 브리핑" and show_last:
             analysis, credit_diag, indices, kr_markets, macro_data, credit_data, core_data, watch_tickers, price_date, opt_source_str
         )
         if written:
-            briefing_txt = "\n".join([f"📝 {written['head']}", written["verdict"], f"- 좋아지는 쪽: {written['up']}", f"- 나빠지는 쪽: {written['down']}", *[f"· {x['name']}: {x['text']}" for x in written["body"]], *[f"- {x}" for x in written["watch"]], "", briefing_txt])
+            briefing_txt = "\n".join([f"📝 {written['head']}", written["verdict"], f"- 좋아지는 쪽: {written['up']}", f"- 나빠지는 쪽: {written['down']}", *[f"· {x['name']}: {x['text']}" for x in written["body"]], *[f"- 볼 것: {x}" for x in written["watch"]], "", briefing_txt])
         render_code_wrapped(briefing_txt)
 
     with st.expander("🗞️ 종목별 최신 영문 뉴스 헤드라인 보기", expanded=False):
@@ -5984,7 +5481,7 @@ elif menu == "🗺️ 관심종목":
             - '안정 구간'이던 날 뒤 한 달 안에 10% 넘게 빠진 적은 100번 중 18번으로, 평소(19번)와 거의 같았습니다
             - 천장을 넘은 날 뒤 한 달 수익도 평균 2.4%로, 평소(2.3%)와 같았습니다
             - 주가가 옵션 중심가 쪽으로 움직인 적은 49%로 동전 던지기와 같았고, 풋/콜 비율은 종목마다 늘 치우쳐 있어(지수는 늘 1 이상, 메타는 늘 0.85 이하) 방향을 알려 주지 못했습니다
-            - 하락 주의선 아래에서 다음 날 움직임은 개별주가 9% 더 컸을 뿐이라 카드에서 뺐습니다. 지수(33%)는 브리핑 종합 분석의 조건으로만 남겼습니다
+            - 하락 주의선 아래에서 다음 날 움직임은 개별주가 9% 더 컸을 뿐이라 카드에서 뺐습니다. 지수(33%)는 브리핑 위험 색의 조건으로만 남겼습니다
             - 바닥·천장은 매수·매도 검토가 계산에만 씁니다. 종목검색의 만기별 콜·풋 표도 쌓인 위치만 보여 주며 판정에는 쓰지 않습니다
 
             옵션 기록 출처: SpyForecast (spyforecast.com). 계산은 이 앱이 따로 했습니다.
