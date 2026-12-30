@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v11.2"
+APP_VERSION = "v11.3"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -229,6 +229,7 @@ def private_plan_for(ticker: str) -> dict | None:
 
 # ==================== 자동으로 고쳐지는 일정표 ====================
 CAL_URL = "https://raw.githubusercontent.com/ngm7139-design/option-radar/calendar-data/calendar.json"  # 매일 뉴스를 확인해 고치는 일정 (tools/calendar_guide.md)
+BRIEF_URL = CAL_URL.replace("calendar.json", "briefing.json")
 CAL_CATS = ("금리·물가", "락업·실적", "정책·이슈", "세금·만기")
 CAL_IMPS = ("🔴 최상", "🟠 상", "🟡 중")
 
@@ -278,6 +279,56 @@ def load_auto_calendar() -> dict | None:
     except Exception:
         return None
     return data if not calendar_errors(data) and data["checked"][:10] >= CALENDAR_UPDATED else None
+
+
+def briefing_errors(b: dict) -> list[str]:
+    """마감 브리핑 파일이 화면에 그대로 보여 줄 수 있는 모양인지 본다."""
+    bad = []
+    try:
+        datetime.strptime(b["day"], "%Y-%m-%d")
+        datetime.strptime(b["written"], "%Y-%m-%d %H:%M")
+        if not isinstance(b["head"], str) or not 5 <= len(b["head"]) <= 90:
+            bad.append("head는 5–90자")
+        if not isinstance(b["verdict"], str) or not 60 <= len(b["verdict"]) <= 420:
+            bad.append("verdict는 60–420자")
+        if any(not isinstance(b[k], str) or not 10 <= len(b[k]) <= 160 for k in ("up", "down")):
+            bad.append("up, down은 10–160자")
+        if not 1 <= len(b["body"]) <= 4 or any(not isinstance(x["name"], str) or not 1 <= len(x["name"]) <= 14 or not isinstance(x["text"], str) or not 10 <= len(x["text"]) <= 260 for x in b["body"]):
+            bad.append("body는 1–4개, name은 14자, text는 10–260자까지")
+        if len(b["watch"]) > 4 or any(not isinstance(x, str) or not 5 <= len(x) <= 160 for x in b["watch"]):
+            bad.append("watch는 4개까지, 160자까지")
+        if not 2 <= len(b["sources"]) <= 6 or any(not str(x["title"]).strip() or not re.match(r"https?://[^\s\"'<>]+$", str(x["url"])) for x in b["sources"]):
+            bad.append("sources는 2–6개, 제목과 주소가 있어야 함")
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        bad.append(f"읽을 수 없음: {type(err).__name__} {err}")
+    return bad
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_auto_briefing() -> dict | None:
+    """장 마감 뒤 뉴스를 읽고 쓴 결론. 못 받거나 모양이 틀리면 None"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(BRIEF_URL, headers={"User-Agent": "option-radar"}), timeout=6) as resp:
+            data = json.loads(resp.read(200_000).decode("utf-8"))
+    except Exception:
+        return None
+    return None if briefing_errors(data) else data
+
+
+def auto_briefing_html(b: dict) -> str:
+    esc = html.escape
+    watch = "".join(f'<div style="margin-top:3px;">• {esc(x)}</div>' for x in b["watch"])
+    links = "".join(f'<div>📰 <a href="{esc(x["url"])}" target="_blank" rel="noopener" style="color:#7dd3fc; text-decoration:none;">{esc(x["title"])} ↗</a></div>' for x in b["sources"])
+    return (
+        '<div class="conclusion-box" style="border-left-color:#38bdf8;">'
+        f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">📝 최종 결론 (미국 {int(b["day"][5:7])}/{int(b["day"][8:10])} 장 · AI가 뉴스를 찾아 씀)</div>'
+        f'<div style="font-size:17px; font-weight:800; line-height:1.45; margin-bottom:6px;">{esc(b["head"])}</div>'
+        f'<div style="line-height:1.65;">{esc(b["verdict"])}</div>'
+        f'<div style="margin-top:9px; padding:7px 10px; border-radius:8px; background:#0f172a; font-size:13.5px; line-height:1.6;"><div>🟢 <b>좋아지는 쪽:</b> {esc(b["up"])}</div><div>🔴 <b>나빠지는 쪽:</b> {esc(b["down"])}</div></div>'
+        + "".join(f'<div style="margin-top:7px; font-size:13.5px; line-height:1.6;"><b style="color:#7dd3fc;">{esc(x["name"])}</b> {esc(x["text"])}</div>' for x in b["body"])
+        + (f'<div style="margin-top:9px; padding-top:6px; border-top:1px solid #334155; font-size:13.5px; line-height:1.55;"><b style="color:#7dd3fc;">👀 다음에 볼 것</b>{watch}</div>' if watch else "")
+        + f'<div style="font-size:12px; margin-top:8px; line-height:1.6;">{links}</div>'
+        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ {esc(b["written"][5:].replace("-", "/"))} KST 작성. AI가 쓴 글이라 틀릴 수 있으니 중요한 내용은 기사로 확인하세요.</div></div>')
 
 
 def calendar_note(data: dict | None) -> str:
@@ -5589,8 +5640,12 @@ if menu == "📰 브리핑" and show_last:
     kr_markets = parse_specs_from_batch(price_map, KR_MARKET_SPECS)
     sectors = parse_sectors_from_batch(price_map)
 
-    with st.spinner("📰 마감 기사를 찾는 중입니다…"):
-        day_news = fetch_market_news(price_date)
+    written = load_auto_briefing()
+    written = written if written and written["day"] == price_date else None  # 다른 날 결론은 보여 주지 않는다
+    day_news = None
+    if not written:  # 결론이 아직 없을 때만 기사 제목에서 이유를 뽑는다
+        with st.spinner("📰 마감 기사를 찾는 중입니다…"):
+            day_news = fetch_market_news(price_date)
     analysis = generate_daily_analysis(indices, macro_data, credit_diag, sectors, core_data, watch_tickers, price_map, cal_rows, day_news, credit_data)
 
     if not analysis["ok"]:
@@ -5608,7 +5663,9 @@ if menu == "📰 브리핑" and show_last:
         st.stop()
 
     view = analysis["view"]
-    no_news = "" if analysis["news_part"] else f'{NEWS_WHY_NOT[day_news["state"]]} 뉴스는 빼고 봤습니다.' + (" 15분쯤 뒤에 다시 열면 기사가 붙습니다." if day_news["state"] == "wait" else "")
+    if written:
+        st.markdown(auto_briefing_html(written), unsafe_allow_html=True)
+    no_news = "" if written or analysis["news_part"] else f'{NEWS_WHY_NOT[day_news["state"]]} 뉴스는 빼고 봤습니다.' + (" 15분쯤 뒤에 다시 열면 기사가 붙습니다." if day_news["state"] == "wait" else "")
     box_rows = "".join(
         f'<div style="margin-top:7px;">{icon} <b style="color:#7dd3fc;">{name}</b> {html.escape(text)}</div>'
         for icon, name, text in (("📰", "뉴스", analysis["news_part"] or no_news), ("📊", "시장", analysis["market"]), ("💳", "신용", view["credit"])) if text
@@ -5619,15 +5676,16 @@ if menu == "📰 브리핑" and show_last:
         for i in news_links(analysis["news"])
     )
     box_color = {"🟢": "#22c55e", "🟡": "#facc15", "🔴": "#ef4444"}.get(view["light"], "#94a3b8")
-    st.markdown(
+    calc = st.expander("🚦 앱이 계산한 위험 색과 시나리오", expanded=False) if written else st.container()  # 결론이 있으면 계산값은 접어 둔다
+    calc.markdown(
         f'<div class="conclusion-box" style="border-left-color:{box_color};">'
         f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">'
-        f'🧩 종합 분석 ({html.escape(price_date)} 정규장{" · 조기 마감" if price_date in US_EARLY_CLOSE else ""} · 뉴스 + 시장 + 신용)</div>'
+        f'{"🚦 과거 기록으로 본 위험 색" if written else "🧩 종합 분석"} ({html.escape(price_date)} 정규장{" · 조기 마감" if price_date in US_EARLY_CLOSE else ""} · {"" if written else "뉴스 + "}시장 + 신용)</div>'
         f'<div style="font-size:17px; font-weight:800; line-height:1.45; margin-bottom:5px;">{html.escape(view["head"])}</div>'
         f'<div>{html.escape(view["body"])}</div>'
         f'<div style="margin-top:9px; padding-top:3px; border-top:1px solid #334155; font-size:13.5px; line-height:1.6;">{box_rows}</div>'
         f'<div style="font-size:12px; margin-top:8px; line-height:1.55;">{box_links}</div>'
-        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ 색은 2007–2026년 기록으로 정하고, 뉴스 이유는 기사 제목에서 뽑았습니다. 앞날을 맞힌다는 뜻은 아닙니다.</div>'
+        f'<div style="font-size:11px; color:#94a3b8; margin-top:6px;">※ 색은 2007–2026년 기록으로 정{"합니다" if written else "하고, 뉴스 이유는 기사 제목에서 뽑았습니다"}. 앞날을 맞힌다는 뜻은 아닙니다.</div>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -5651,7 +5709,7 @@ if menu == "📰 브리핑" and show_last:
             """
         )
 
-    st.markdown(
+    calc.markdown(
         f"- **색이 바뀌는 조건:** {view['flip'] or '200일선을 계산하지 못했습니다'}\n"
         f"- **기본 시나리오:** {analysis['base_case']}\n"
         f"- **반대 시나리오:** {analysis['bear_case']}\n"
@@ -5756,6 +5814,8 @@ if menu == "📰 브리핑" and show_last:
         briefing_txt = build_structured_briefing(
             analysis, credit_diag, indices, kr_markets, macro_data, credit_data, core_data, watch_tickers, price_date, opt_source_str
         )
+        if written:
+            briefing_txt = "\n".join([f"📝 {written['head']}", written["verdict"], f"- 좋아지는 쪽: {written['up']}", f"- 나빠지는 쪽: {written['down']}", *[f"· {x['name']}: {x['text']}" for x in written["body"]], *[f"- {x}" for x in written["watch"]], "", briefing_txt])
         render_code_wrapped(briefing_txt)
 
     with st.expander("🗞️ 종목별 최신 영문 뉴스 헤드라인 보기", expanded=False):

@@ -1,6 +1,7 @@
 """일정 파일을 올리기 전에 검사한다. 사용법: python tools/check_calendar.py <새 파일> [지금 올라가 있는 파일]
 
 첫 파일 만들기: python tools/check_calendar.py --make <새 파일>   (app.py 안의 일정표를 그대로 옮긴다)
+마감 브리핑 검사: python tools/check_calendar.py --briefing <briefing.json>
 """
 import json
 import sys
@@ -41,6 +42,11 @@ if __name__ == "__main__":
         data = {"checked": f"{now:%Y-%m-%d %H:%M}", "events": app["EVENT_CALENDAR"], "undated": app["UNDATED_EVENTS"], "results": app["MACRO_RESULTS"], "log": []}
         Path(sys.argv[2]).write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         sys.exit()
+    if sys.argv[1] == "--briefing":
+        b = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        errors = app["briefing_errors"](b)
+        print("\n".join(f"❌ {e}" for e in errors) or "✅ 통과")
+        sys.exit(bool(errors))
     new = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     errors, lines = app["calendar_errors"](new), []
     if not errors and new["checked"] > f"{now:%Y-%m-%d %H:%M}":
