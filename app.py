@@ -317,7 +317,7 @@ def auto_briefing_html(b: dict) -> str:
     links = "".join(f'<div>📰 <a href="{esc(x["url"])}" target="_blank" rel="noopener" style="color:#7dd3fc; text-decoration:none;">{esc(x["title"])} ↗</a></div>' for x in b["sources"])
     return (
         '<div class="conclusion-box" style="border-left-color:#38bdf8;">'
-        f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">📝 오늘의 결론 (미국 {int(b["day"][5:7])}/{int(b["day"][8:10])} 장 · AI가 뉴스를 읽고 씀)</div>'
+        f'<div style="font-size:12px; color:#38bdf8; font-weight:700; margin-bottom:4px;">📝 오늘의 결론 (미국 {int(b["day"][5:7])}/{int(b["day"][8:10])} 장 · AI가 뉴스를 찾아 씀)</div>'
         f'<div style="font-size:17px; font-weight:800; line-height:1.45; margin-bottom:6px;">{esc(b["head"])}</div>'
         + "".join(f'<div style="margin-top:6px; line-height:1.6;">{esc(x)}</div>' for x in b["body"])
         + (f'<div style="margin-top:9px; padding-top:6px; border-top:1px solid #334155; font-size:13.5px; line-height:1.55;"><b style="color:#7dd3fc;">👀 다음에 볼 것</b>{watch}</div>' if watch else "")
