@@ -1,16 +1,16 @@
 {
- "checked": "2026-12-30 20:22",
+ "checked": "2026-12-30 20:25",
  "events": [
   {
    "date": "2026-12-28",
    "sess": true,
    "cat": "정책·이슈",
    "imp": "🔴 최상",
-   "title": "미국 재개장(거래량 정상화) · 싱가포르 메가스피드 기소 예정",
+   "title": "미국 재개장(거래량 정상화) · 싱가포르, 메가스피드 기소",
    "tickers": "NVDA, QQQ",
-   "check": "연휴 후 거래량 복귀 속 반도체 2차 약세 여부 및 $140·$134 방어 체크",
+   "check": "12/28 싱가포르가 메가스피드를 기소함(엔비디아 칩 서버 576대 불법 이전 혐의, 회사는 부인). 수사가 더 넓어지는지 확인",
    "source": "NBC News",
-   "url": "https://www.nbcnews.com/business/corporations/megaspeed-facing-criminal-charges-singapore-rcna616278"
+   "url": "https://www.nbcnews.com/world/asia/singapore-formally-charges-megaspeed-conspiring-transfer-nvidia-chips-rcna616693"
   },
   {
    "date": "2026-12-28",
@@ -19,9 +19,9 @@
    "imp": "🔴 최상",
    "title": "트럼프 쿠바 공습 관련 기자회견 (마러라고)",
    "tickers": "전 종목, 유가",
-   "check": "추가 공습이나 쿠바 보복 여부, 유가와 VIX 반응 확인",
-   "source": "NBC News",
-   "url": "https://www.nbcnews.com/world/cuba/live-blog/live-updates-us-launches-precision-strike-cuba-trump-rcna616709"
+   "check": "트럼프가 공습은 '완전한 성공'이며 협상으로 이어지길 바란다고 말함. 12/29에는 쿠바와 대화 중이라고 했지만 쿠바 측은 부인 — 추가 공습이나 보복 여부 확인",
+   "source": "CNBC",
+   "url": "https://www.cnbc.com/2026/12/28/trump-cuba-strikes-press-conference.html"
   },
   {
    "date": "2026-12-28",
@@ -41,7 +41,7 @@
    "imp": "🟠 상",
    "title": "트럼프 법안 서명식 (법안 이름 미공개)",
    "tickers": "NVDA, 전 종목",
-   "check": "대중 칩법안(S.6088)인지는 확인되지 않음 — 서명 여부 뉴스 확인",
+   "check": "대중 칩법안(S.6088)은 12/27에 서명하지 않겠다고 밝힘. 이날 어떤 법안에 서명했는지는 확인되지 않음",
    "source": "대통령 일정 보도",
    "url": "https://conservativedailynews.com/2026/12/president-donald-trumps-schedule-for-monday-december-28-2026/"
   },
@@ -96,7 +96,7 @@
    "imp": "🔴 최상",
    "title": "대중 칩법안(S.6088) 서명 없이 자동 확정 예정",
    "tickers": "NVDA, 반도체",
-   "check": "트럼프가 12/27 '서명도 거부권도 안 한다'고 밝힘(12/24 서명 발언 번복). 이날까지 거부권이 없으면 법이 됨 — 마음을 바꿔 거부하는지, 중국이 희토류로 보복하는지 확인",
+   "check": "트럼프가 12/27 '서명하지 않되 진행은 막지 않겠다'고 밝힘(12/24 서명 발언 번복). 확정일은 1/1과 1/2로 보도가 엇갈림. 그 전에 마음을 바꿔 거부하는지, 반격을 예고한 중국이 실제 조치를 내는지 확인",
    "source": "헤럴드경제 (12/28)",
    "url": "https://biz.heraldcorp.com/article/10981080"
   },
@@ -123,6 +123,17 @@
    "url": "https://www.sec.gov/edgar/searchedgar/companysearch"
   },
   {
+   "date": "2027-01-05",
+   "et": "15:00",
+   "cat": "정책·이슈",
+   "imp": "🟠 상",
+   "title": "엔비디아 젠슨 황 CES 행사 (언론 보도, 회사 공식 발표 전)",
+   "tickers": "NVDA, 반도체",
+   "check": "초청자만 참석하는 행사로 보도됨. 새 AI 칩·로봇 발언과 중국 수출 관련 언급 확인",
+   "source": "The Motley Fool (12/30)",
+   "url": "https://fool.com/investing/2026/12/30/should-you-buy-nvidia-stock-before-jan-5"
+  },
+  {
    "date": "2027-01-08",
    "et": "08:30",
    "kind": "고용",
@@ -135,12 +146,23 @@
    "url": "https://www.bls.gov/schedule/news_release/empsit.htm"
   },
   {
+   "date": "2027-01-09",
+   "et": "23:59",
+   "cat": "정책·이슈",
+   "imp": "🟡 중",
+   "title": "미국 대중 301조 관세 예외 178개 품목 만료",
+   "tickers": "QQQ, 전 종목",
+   "check": "11월에 두 달만 연장됨. 다시 연장하는지 확인 — 중국 희토류 유예 만료 하루 전",
+   "source": "BDO 해설",
+   "url": "https://www.bdo.com/insights/tax/ustr-extends-china-section-301-product-exclusions-and-vietnam-ip-investigation-timeline"
+  },
+  {
    "date": "2027-01-10",
    "cat": "정책·이슈",
    "imp": "🔴 최상",
    "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일",
    "tickers": "NVDA, 반도체",
-   "check": "칩법안이 1/1 확정되면 중국이 유예를 끝내 보복할 수 있음 — 유예 연장 새 고시가 나오는지 확인",
+   "check": "12/23 로이터: 중국이 희토류 수출 전면 금지까지 검토 중(12/30 현재 확정 발표는 못 찾음). 칩법안 확정 뒤 유예를 연장하는지, 끝내는지 확인",
    "source": "중국 상무부 공고 보도",
    "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"
   },
@@ -217,9 +239,9 @@
    "after": true,
    "cat": "락업·실적",
    "imp": "🟠 상",
-   "title": "스페이스X(SPCX) 4분기 실적 (1/20–2/10 사이 예상, 미확정)",
+   "title": "스페이스X(SPCX) 4분기 실적 (1/19–2/25 사이 예상, 미확정)",
    "tickers": "SPCX",
-   "check": "SPCX 설비투자 부담 및 의회 스타링크 조사 이슈 확인",
+   "check": "예상일이 기관마다 크게 다름. 발표 2거래일 뒤 약 3.5억 주가 더 풀릴 예정. 설비투자 부담 및 의회 스타링크 조사 이슈 확인",
    "source": "Earnings Whispers 예상",
    "url": "https://earningswhispers.com/stocks/SPCX"
   },
@@ -229,7 +251,7 @@
    "imp": "🟠 상",
    "title": "USTR 301조 관세 공청회 시작 (한국 포함 14개국)",
    "tickers": "QQQ, 전 종목",
-   "check": "공급 과잉 관세안 공청회 — 한국 관세율 변화 여부 확인",
+   "check": "한국산에 최대 15% 추가 관세가 제안된 상태(협의가 불만족이면 25%까지 거론). 서면 의견 마감은 1/5 — 한국 관세율 변화 여부 확인",
    "source": "미 연방관보",
    "url": "https://regulations.justia.com/regulations/fedreg/2026/12/03/2026-24555.html"
   },
@@ -525,6 +547,22 @@
   }
  ],
  "log": [
+  {
+   "at": "12/30 20:25",
+   "text": "칩법안(S.6088): 확정일이 1/1과 1/2로 보도가 엇갈린다고 적음 · 희토류: 중국이 전면 금지까지 검토한다는 보도 반영"
+  },
+  {
+   "at": "12/30 20:25",
+   "text": "메가스피드: '기소 예정' → '기소' (12/28 싱가포르) · 쿠바 공습 기자회견 내용 반영"
+  },
+  {
+   "at": "12/30 20:25",
+   "text": "추가: 1/5 젠슨 황 CES 행사(보도), 1/9 대중 관세 예외 만료"
+  },
+  {
+   "at": "12/30 20:25",
+   "text": "스페이스X 실적 예상 범위를 1/19–2/25로 넓힘 (기관마다 다름) · 301조 공청회에 한국 관세 제안율 추가"
+  },
   {
    "at": "12/30 20:20",
    "text": "칩법안(S.6088): '서명 기한' → '서명 없이 자동 확정 예정' (트럼프가 12/27 서명도 거부권도 안 한다고 밝힘)"
