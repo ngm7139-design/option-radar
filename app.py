@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v11.0"
+APP_VERSION = "v11.2"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -34,7 +34,7 @@ st.set_page_config(
 KST = timezone(timedelta(hours=9))
 BASELINE_DATE = "2026-12-24"
 BASELINE_EXPIRE_DAYS = 5
-CALENDAR_UPDATED = "2026-12-29"
+CALENDAR_UPDATED = "2026-12-30"
 LOW_LIQ_OI_THRESHOLD = 5000
 DEFAULT_TICKERS = ["QQQ", "GOOGL", "ANT", "SPCX", "PLTR", "ANET", "NVDA", "AMZN", "META"]
 
@@ -105,11 +105,11 @@ EVENT_CALENDAR = [
     {"date": "2026-12-28", "et": "13:00", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 국채 5년물 입찰", "tickers": "10년 금리, 전 종목", "check": "수요가 약하면 10년물 5%대 추가 상승 주의", "source": "미 재무부", "url": "https://www.treasurydirect.gov/auctions/upcoming/"},
     {"date": "2026-12-29", "et": "13:00", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 국채 7년물 입찰 (440억 달러)", "tickers": "10년 금리, 전 종목", "check": "수요가 약하면 10년물 5%대 추가 상승 주의", "source": "미 재무부", "url": "https://www.treasurydirect.gov/auctions/upcoming/"},
     {"date": "2026-12-30", "et": "14:00", "cat": "금리·물가", "imp": "🔴 최상", "title": "12월 FOMC 회의록 공개", "tickers": "QQQ, 전 종목", "check": "내년 3회 인상을 찍은 위원 8명의 논리와 매파 강도 확인", "source": "연준(Fed)", "url": "https://www.federalreserve.gov/newsevents/2026-december.htm"},
-    {"date": "2027-01-01", "et": "23:59", "cat": "정책·이슈", "imp": "🔴 최상", "title": "트럼프 대중 칩법안(S.6088) 서명 기한", "tickers": "NVDA, 반도체", "check": "트럼프는 12/24 서명하겠다고 밝힘 — 실제 서명·발효 시 중국 희토류 보복 공식화 여부 즉시 확인", "source": "미 의회", "url": "https://www.congress.gov/"},
+    {"date": "2027-01-01", "et": "23:59", "cat": "정책·이슈", "imp": "🔴 최상", "title": "대중 칩법안(S.6088) 서명 없이 자동 확정 예정", "tickers": "NVDA, 반도체", "check": "트럼프가 12/27 '서명도 거부권도 안 한다'고 밝힘(12/24 서명 발언 번복). 이날까지 거부권이 없으면 법이 됨 — 마음을 바꿔 거부하는지, 중국이 희토류로 보복하는지 확인", "source": "헤럴드경제 (12/28)", "url": "https://biz.heraldcorp.com/article/10981080"},
     {"date": "2027-01-04", "sess": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽 1/5 락업 해제 직전 마지막 거래일", "tickers": "ANT", "check": "락업 해제 전 단기 급등분 분할 익절 마감 시점", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-01-05", "sess": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.03억 주)", "tickers": "ANT", "check": "11/19·12/15에 이어 세 번째 해제. 대규모 매물이 나올 수 있어, 그날 주가와 거래량 확인", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-01-08", "et": "08:30", "kind": "고용", "cat": "금리·물가", "imp": "🔴 최상", "title": "[핵심 주] 미국 12월 고용 보고서", "tickers": "QQQ, 전 종목", "check": "고용 둔화 여부 확인", "source": "미 노동통계국(BLS)", "url": "https://www.bls.gov/schedule/news_release/empsit.htm"},
-    {"date": "2027-01-10", "cat": "정책·이슈", "imp": "🔴 최상", "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일", "tickers": "NVDA, 반도체", "check": "미·중 휴전 연장에도 희토류 유예 새 고시 여부 필수 확인", "source": "중국 상무부 공고 보도", "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"},
+    {"date": "2027-01-10", "cat": "정책·이슈", "imp": "🔴 최상", "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일", "tickers": "NVDA, 반도체", "check": "칩법안이 1/1 확정되면 중국이 유예를 끝내 보복할 수 있음 — 유예 연장 새 고시가 나오는지 확인", "source": "중국 상무부 공고 보도", "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"},
     {"date": "2027-01-12", "et": "13:00", "cat": "정책·이슈", "imp": "🟠 상", "title": "[핵심 주] 텍사스 주의회 개원", "tickers": "QQQ, 전 종목", "check": "텍사스 AI 데이터센터 전력 규제안 체크", "source": "텍사스 입법위원회", "url": "https://tlc.texas.gov/docs/legref/Dates-of-Interest.pdf"},
     {"date": "2027-01-13", "et": "08:30", "kind": "CPI", "cat": "금리·물가", "imp": "🔴 최상", "title": "[핵심 주] 미국 12월 소비자물가(CPI) 발표", "tickers": "QQQ, 10년 금리", "check": "연초 가격 인상으로 물가가 다시 튀는지 확인 (1월 최대 변수)", "source": "미 노동통계국(BLS)", "url": "https://www.bls.gov/schedule/news_release/cpi.htm"},
     {"date": "2027-01-14", "et": "08:30", "kind": "PPI", "cat": "금리·물가", "imp": "🟠 상", "title": "[핵심 주] 미국 12월 생산자물가(PPI) 발표", "tickers": "QQQ, 10년 금리", "check": "전날 CPI와 같은 방향인지 확인", "source": "미 노동통계국(BLS)", "url": "https://www.bls.gov/schedule/news_release/ppi.htm"},
@@ -227,6 +227,68 @@ def private_plan_for(ticker: str) -> dict | None:
     return plans.get(ticker) if show_it else None
 
 
+# ==================== 자동으로 고쳐지는 일정표 ====================
+CAL_URL = "https://raw.githubusercontent.com/ngm7139-design/option-radar/calendar-data/calendar.json"  # 매일 뉴스를 확인해 고치는 일정 (tools/calendar_guide.md)
+CAL_CATS = ("금리·물가", "락업·실적", "정책·이슈", "세금·만기")
+CAL_IMPS = ("🔴 최상", "🟠 상", "🟡 중")
+
+
+def calendar_errors(data: dict) -> list[str]:
+    """일정 파일이 앱에서 쓸 수 있는 모양인지 본다. 하나라도 틀리면 앱은 그 파일을 쓰지 않는다."""
+    bad = []
+    try:
+        datetime.strptime(data["checked"], "%Y-%m-%d %H:%M")
+        groups = [("일정", data["events"], True), ("날짜 미정", data["undated"], False)]
+        for name, rows, dated in groups:
+            for e in rows:
+                who = f"{name} '{str(e.get('title', '?'))[:30]}'"
+                for k, most in (("title", 80), ("tickers", 60), ("check", 260), ("source", 60)):
+                    if not isinstance(e.get(k), str) or not e[k].strip() or len(e[k]) > most:
+                        bad.append(f"{who}: {k}가 비었거나 {most}자를 넘음")
+                if e.get("cat") not in CAL_CATS or e.get("imp") not in CAL_IMPS:
+                    bad.append(f"{who}: 분류나 중요도가 정해진 값이 아님")
+                if not re.match(r"https?://[^\s\"'<>]+$", str(e.get("url", ""))):
+                    bad.append(f"{who}: 출처 주소가 없음")
+                if dated:
+                    datetime.strptime(e["date"], "%Y-%m-%d")
+                    if "et" in e:
+                        datetime.strptime(e["et"], "%H:%M")
+        if len(data["events"]) < 8:
+            bad.append("일정이 8개보다 적음")
+        for m in data["results"]:
+            datetime.strptime(m["date"], "%Y-%m-%d")
+            if not all(isinstance(m[k], str) for k in ("kind", "title", "out", "tone", "note")) or not isinstance(m["qqq"], (int, float)):
+                bad.append(f"지난 지표 '{m['title']}': 칸이 틀림")
+            if m.get("y10") is not None and len([float(v) for v in m["y10"]]) != 2:
+                bad.append(f"지난 지표 '{m['title']}': 10년 금리는 두 값")
+        for c in data["log"]:
+            if not isinstance(c["at"], str) or not isinstance(c["text"], str):
+                bad.append("수정 기록의 칸이 틀림")
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        bad.append(f"읽을 수 없음: {type(err).__name__} {err}")
+    return bad
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_auto_calendar() -> dict | None:
+    """자동으로 고쳐진 일정표. 못 받거나, 모양이 틀리거나, 코드 안의 일정표보다 오래됐으면 None"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(CAL_URL, headers={"User-Agent": "option-radar"}), timeout=6) as resp:
+            data = json.loads(resp.read(2_000_000).decode("utf-8"))
+    except Exception:
+        return None
+    return data if not calendar_errors(data) and data["checked"][:10] >= CALENDAR_UPDATED else None
+
+
+def calendar_note(data: dict | None) -> str:
+    """일정을 마지막으로 확인한 때. 하루 반 넘게 확인하지 못했으면 알린다."""
+    if not data:
+        return f"⚠️ 자동 일정표를 받지 못해 내장 일정표를 보여 줍니다 ({CALENDAR_UPDATED} 기준)"
+    at = datetime.strptime(data["checked"], "%Y-%m-%d %H:%M").replace(tzinfo=KST)
+    late = (datetime.now(KST) - at).total_seconds() > 36 * 3600
+    return ("⚠️ 하루 넘게 새로 확인하지 못했습니다 · " if late else "") + f"뉴스 자동 확인 {at.month}/{at.day} {at:%H:%M}"
+
+
 # ==================== 구글 시트 CSV 일정 연동 ====================
 @st.cache_data(ttl=900, show_spinner=False)
 def load_calendar_events() -> tuple[list[dict], list[dict], str]:
@@ -266,7 +328,8 @@ def load_calendar_events() -> tuple[list[dict], list[dict], str]:
                     return dated_out, undated_out, "구글 시트 실시간 연동"
         except Exception:
             pass
-    return EVENT_CALENDAR, UNDATED_EVENTS, f"내장 일정표 (마지막 갱신: {CALENDAR_UPDATED})"
+    auto = load_auto_calendar()
+    return (auto["events"], auto["undated"], calendar_note(auto)) if auto else (EVENT_CALENDAR, UNDATED_EVENTS, calendar_note(None))
 
 
 # ==================== FRED 3단 신용 스프레드 수집 + 정밀 진단 엔진 ====================
@@ -3654,7 +3717,8 @@ def reaction_text(r: dict) -> str:
 
 def macro_results(events: list[dict]) -> list[dict]:
     """지난 주요 지표와 그날 시장 반응 (최신순). 발표값을 아직 넣지 않은 지표는 시장 반응만 보여 준다."""
-    out, have = [dict(r) for r in MACRO_RESULTS], {(r["date"], r["kind"]) for r in MACRO_RESULTS}
+    known = (load_auto_calendar() or {}).get("results") or MACRO_RESULTS
+    out, have = [dict(r) for r in known], {(r["date"], r["kind"]) for r in known}
     for ev in events:
         if ev.get("kind") and (ev["date"], ev["kind"]) not in have:
             q, y = day_reaction(ev["date"])
@@ -6362,6 +6426,12 @@ elif menu == "📅 주요일정":
         f'</div>',
         unsafe_allow_html=True,
     )
+
+    changes = (load_auto_calendar() or {}).get("log") or []
+    if changes:
+        with st.expander("🔄 최근 자동으로 고친 일정", expanded=False):
+            st.caption("매일 두 번 AI가 뉴스를 확인해 고친 내용입니다. 틀릴 수 있으니 중요한 일정은 출처를 눌러 확인하세요.")
+            st.markdown("".join(f'<div style="font-size:12.5px; line-height:1.6; margin-bottom:4px;"><span style="color:#94a3b8;">{html.escape(c["at"])}</span> {html.escape(c["text"])}</div>' for c in changes[:12]), unsafe_allow_html=True)
 
     st.markdown("**분류 필터**")
     f1, f2, f3, f4 = st.columns(4)
