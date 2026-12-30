@@ -1,0 +1,533 @@
+{
+ "checked": "2026-12-30 20:22",
+ "events": [
+  {
+   "date": "2026-12-28",
+   "sess": true,
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "미국 재개장(거래량 정상화) · 싱가포르 메가스피드 기소 예정",
+   "tickers": "NVDA, QQQ",
+   "check": "연휴 후 거래량 복귀 속 반도체 2차 약세 여부 및 $140·$134 방어 체크",
+   "source": "NBC News",
+   "url": "https://www.nbcnews.com/business/corporations/megaspeed-facing-criminal-charges-singapore-rcna616278"
+  },
+  {
+   "date": "2026-12-28",
+   "et": "09:30",
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "트럼프 쿠바 공습 관련 기자회견 (마러라고)",
+   "tickers": "전 종목, 유가",
+   "check": "추가 공습이나 쿠바 보복 여부, 유가와 VIX 반응 확인",
+   "source": "NBC News",
+   "url": "https://www.nbcnews.com/world/cuba/live-blog/live-updates-us-launches-precision-strike-cuba-trump-rcna616709"
+  },
+  {
+   "date": "2026-12-28",
+   "et": "10:30",
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "트럼프 대통령 연설 (주제 미공개)",
+   "tickers": "전 종목",
+   "check": "쿠바·관세·반도체 수출 규제 발언과 QQQ·유가·VIX 반응 확인",
+   "source": "Investing.com 경제 캘린더",
+   "url": "https://kr.investing.com/economic-calendar/"
+  },
+  {
+   "date": "2026-12-28",
+   "et": "11:00",
+   "cat": "정책·이슈",
+   "imp": "🟠 상",
+   "title": "트럼프 법안 서명식 (법안 이름 미공개)",
+   "tickers": "NVDA, 전 종목",
+   "check": "대중 칩법안(S.6088)인지는 확인되지 않음 — 서명 여부 뉴스 확인",
+   "source": "대통령 일정 보도",
+   "url": "https://conservativedailynews.com/2026/12/president-donald-trumps-schedule-for-monday-december-28-2026/"
+  },
+  {
+   "date": "2026-12-28",
+   "et": "11:30",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "미국 국채 2년물 입찰",
+   "tickers": "2년 금리, 전 종목",
+   "check": "수요가 약하면 금리가 오를 수 있음",
+   "source": "미 재무부",
+   "url": "https://www.treasurydirect.gov/auctions/upcoming/"
+  },
+  {
+   "date": "2026-12-28",
+   "et": "13:00",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "미국 국채 5년물 입찰",
+   "tickers": "10년 금리, 전 종목",
+   "check": "수요가 약하면 10년물 5%대 추가 상승 주의",
+   "source": "미 재무부",
+   "url": "https://www.treasurydirect.gov/auctions/upcoming/"
+  },
+  {
+   "date": "2026-12-29",
+   "et": "13:00",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "미국 국채 7년물 입찰 (440억 달러)",
+   "tickers": "10년 금리, 전 종목",
+   "check": "수요가 약하면 10년물 5%대 추가 상승 주의",
+   "source": "미 재무부",
+   "url": "https://www.treasurydirect.gov/auctions/upcoming/"
+  },
+  {
+   "date": "2026-12-30",
+   "et": "14:00",
+   "cat": "금리·물가",
+   "imp": "🔴 최상",
+   "title": "12월 FOMC 회의록 공개",
+   "tickers": "QQQ, 전 종목",
+   "check": "내년 3회 인상을 찍은 위원 8명의 논리와 매파 강도 확인",
+   "source": "연준(Fed)",
+   "url": "https://www.federalreserve.gov/newsevents/2026-december.htm"
+  },
+  {
+   "date": "2027-01-01",
+   "et": "23:59",
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "대중 칩법안(S.6088) 서명 없이 자동 확정 예정",
+   "tickers": "NVDA, 반도체",
+   "check": "트럼프가 12/27 '서명도 거부권도 안 한다'고 밝힘(12/24 서명 발언 번복). 이날까지 거부권이 없으면 법이 됨 — 마음을 바꿔 거부하는지, 중국이 희토류로 보복하는지 확인",
+   "source": "헤럴드경제 (12/28)",
+   "url": "https://biz.heraldcorp.com/article/10981080"
+  },
+  {
+   "date": "2027-01-04",
+   "sess": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "앤트로픽 1/5 락업 해제 직전 마지막 거래일",
+   "tickers": "ANT",
+   "check": "락업 해제 전 단기 급등분 분할 익절 마감 시점",
+   "source": "SEC 공시",
+   "url": "https://www.sec.gov/edgar/searchedgar/companysearch"
+  },
+  {
+   "date": "2027-01-05",
+   "sess": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.03억 주)",
+   "tickers": "ANT",
+   "check": "11/19·12/15에 이어 세 번째 해제. 대규모 매물이 나올 수 있어, 그날 주가와 거래량 확인",
+   "source": "SEC 공시",
+   "url": "https://www.sec.gov/edgar/searchedgar/companysearch"
+  },
+  {
+   "date": "2027-01-08",
+   "et": "08:30",
+   "kind": "고용",
+   "cat": "금리·물가",
+   "imp": "🔴 최상",
+   "title": "[핵심 주] 미국 12월 고용 보고서",
+   "tickers": "QQQ, 전 종목",
+   "check": "고용 둔화 여부 확인",
+   "source": "미 노동통계국(BLS)",
+   "url": "https://www.bls.gov/schedule/news_release/empsit.htm"
+  },
+  {
+   "date": "2027-01-10",
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일",
+   "tickers": "NVDA, 반도체",
+   "check": "칩법안이 1/1 확정되면 중국이 유예를 끝내 보복할 수 있음 — 유예 연장 새 고시가 나오는지 확인",
+   "source": "중국 상무부 공고 보도",
+   "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"
+  },
+  {
+   "date": "2027-01-12",
+   "et": "13:00",
+   "cat": "정책·이슈",
+   "imp": "🟠 상",
+   "title": "[핵심 주] 텍사스 주의회 개원",
+   "tickers": "QQQ, 전 종목",
+   "check": "텍사스 AI 데이터센터 전력 규제안 체크",
+   "source": "텍사스 입법위원회",
+   "url": "https://tlc.texas.gov/docs/legref/Dates-of-Interest.pdf"
+  },
+  {
+   "date": "2027-01-13",
+   "et": "08:30",
+   "kind": "CPI",
+   "cat": "금리·물가",
+   "imp": "🔴 최상",
+   "title": "[핵심 주] 미국 12월 소비자물가(CPI) 발표",
+   "tickers": "QQQ, 10년 금리",
+   "check": "연초 가격 인상으로 물가가 다시 튀는지 확인 (1월 최대 변수)",
+   "source": "미 노동통계국(BLS)",
+   "url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+  },
+  {
+   "date": "2027-01-14",
+   "et": "08:30",
+   "kind": "PPI",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "[핵심 주] 미국 12월 생산자물가(PPI) 발표",
+   "tickers": "QQQ, 10년 금리",
+   "check": "전날 CPI와 같은 방향인지 확인",
+   "source": "미 노동통계국(BLS)",
+   "url": "https://www.bls.gov/schedule/news_release/ppi.htm"
+  },
+  {
+   "date": "2027-01-14",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "[핵심 주] 연준 단기채 매입(RMP) 1차 종료 / 한은 금통위",
+   "tickers": "QQQ, 원/달러",
+   "check": "연준 유동성 공급 연장 여부 및 한국 기준금리 결정",
+   "source": "뉴욕연은 / 한국은행",
+   "url": "https://www.newyorkfed.org/markets/opolicy/operating_policy_25"
+  },
+  {
+   "date": "2027-01-15",
+   "sess": true,
+   "cat": "세금·만기",
+   "imp": "🔴 최상",
+   "title": "1월 정기 옵션 만기일 (월물 풋 집중)",
+   "tickers": "QQQ, NVDA, GOOGL, ANT",
+   "check": "1월 중순 대규모 월물 옵션 만기 — 만기 전후 흔들림 주의",
+   "source": "Cboe",
+   "url": "https://www.cboe.com/"
+  },
+  {
+   "date": "2027-01-19",
+   "sess": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)",
+   "tickers": "ANT",
+   "check": "네 번째 해제. 1월 하순 추가 매물 소화 및 바닥 다지기 여부 확인",
+   "source": "SEC 공시",
+   "url": "https://www.sec.gov/edgar/searchedgar/companysearch"
+  },
+  {
+   "date": "2027-01-19",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🟠 상",
+   "title": "스페이스X(SPCX) 4분기 실적 (1/20–2/10 사이 예상, 미확정)",
+   "tickers": "SPCX",
+   "check": "SPCX 설비투자 부담 및 의회 스타링크 조사 이슈 확인",
+   "source": "Earnings Whispers 예상",
+   "url": "https://earningswhispers.com/stocks/SPCX"
+  },
+  {
+   "date": "2027-01-25",
+   "cat": "정책·이슈",
+   "imp": "🟠 상",
+   "title": "USTR 301조 관세 공청회 시작 (한국 포함 14개국)",
+   "tickers": "QQQ, 전 종목",
+   "check": "공급 과잉 관세안 공청회 — 한국 관세율 변화 여부 확인",
+   "source": "미 연방관보",
+   "url": "https://regulations.justia.com/regulations/fedreg/2026/12/03/2026-24555.html"
+  },
+  {
+   "date": "2027-01-27",
+   "et": "14:00",
+   "kind": "FOMC",
+   "cat": "금리·물가",
+   "imp": "🔴 최상",
+   "title": "미국 1월 FOMC 기준금리 결정",
+   "tickers": "QQQ, 전 종목",
+   "check": "추가 인상(선물 80%대 반영) vs 동결 · 3월 추가 인상 시사 여부",
+   "source": "연준(Fed)",
+   "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+  },
+  {
+   "date": "2027-01-27",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "메타(META) 4분기 실적 (예상일, 미확정)",
+   "tickers": "META",
+   "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. FOMC 당일이라 변동성 주의",
+   "source": "메타 IR (확정일 확인용)",
+   "url": "https://investor.atmeta.com/"
+  },
+  {
+   "date": "2027-01-27",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "마이크로소프트(MSFT) 10–12월 실적 (예상일, 미확정)",
+   "tickers": "MSFT",
+   "check": "2027년 AI 투자(CapEx) 계획 확인 — 엔비디아·아리스타 매출과 연결. 오픈AI·앤트로픽 지분 손익이 섞이니 영업이익으로 확인. 확정일은 보통 1월 초에 공지",
+   "source": "마이크로소프트 IR (확정일 확인용)",
+   "url": "https://www.microsoft.com/en-us/investor"
+  },
+  {
+   "date": "2027-01-28",
+   "et": "08:30",
+   "kind": "PCE",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "미국 12월 PCE 물가 · 4분기 GDP 발표",
+   "tickers": "QQQ, 10년 금리",
+   "check": "11월(3.8% / 근원 3.4%) 대비 둔화 여부",
+   "source": "미 경제분석국(BEA)",
+   "url": "https://www.bea.gov/news/schedule"
+  },
+  {
+   "date": "2027-02-01",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "팔란티어(PLTR) 4분기 실적 발표 (예상일, 미확정)",
+   "tickers": "PLTR",
+   "check": "실적 전후 ±15% 큰 변동성 예고 — 새 계약 증가율과 다음 분기 전망 확인",
+   "source": "Palantir IR (확정일 확인용)",
+   "url": "https://investors.palantir.com/"
+  },
+  {
+   "date": "2027-02-02",
+   "sess": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.53억 주)",
+   "tickers": "ANT",
+   "check": "다섯 번째 해제. 날짜 확정 물량은 여기까지이며, 실적 후 더 큰 물량 대기 (맨 아래 '날짜 미정' 참고)",
+   "source": "SEC 공시",
+   "url": "https://www.sec.gov/edgar/searchedgar/companysearch"
+  },
+  {
+   "date": "2027-02-03",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "구글(GOOGL) 4분기 실적 (예상일, 미확정)",
+   "tickers": "GOOGL",
+   "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. 앤트로픽 지분 평가이익으로 순이익과 현금이 부풀 수 있으니 영업이익과 지분 제외 실적으로 확인",
+   "source": "알파벳 IR (확정일 확인용)",
+   "url": "https://abc.xyz/investor/"
+  },
+  {
+   "date": "2027-02-04",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "아마존(AMZN) 4분기 실적 (예상일, 미확정)",
+   "tickers": "AMZN",
+   "check": "2027년 AI 투자(CapEx)·현금흐름 복귀 확인. 앤트로픽 지분 평가이익으로 순이익과 현금이 부풀 수 있으니 영업이익과 지분 제외 실적으로 확인",
+   "source": "아마존 IR (확정일 확인용)",
+   "url": "https://ir.aboutamazon.com/"
+  },
+  {
+   "date": "2027-02-11",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🟠 상",
+   "title": "아리스타(ANET) 4분기 실적 (2/10–2/12 사이 예상, 미확정)",
+   "tickers": "ANET",
+   "check": "빅테크 AI 투자(CapEx)가 네트워크 장비 주문으로 이어지는지 확인",
+   "source": "아리스타 IR (확정일 확인용)",
+   "url": "https://investors.arista.com/"
+  },
+  {
+   "date": "2027-02-17",
+   "cat": "정책·이슈",
+   "imp": "🟠 상",
+   "title": "해외 데이터센터 대중국 라이선스 마감",
+   "tickers": "NVDA, ANET",
+   "check": "해외 AI 칩 우회 규제 강도 확인",
+   "source": "King & Spalding 해설",
+   "url": "https://www.kslaw.com/insights/articles/bis-issues-interim-final-rule-addressing-remote-access-to-american-super-intelligence-technology"
+  },
+  {
+   "date": "2027-02-23",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "엔비디아(NVDA) 4분기 실적 (2/24–3/4 사이 예상, 미확정)",
+   "tickers": "NVDA",
+   "check": "2027년 AI 투자(CapEx) 수요와 NVDA DSO(64일) 개선 확인",
+   "source": "엔비디아 IR (확정일 확인용)",
+   "url": "https://investor.nvidia.com/"
+  },
+  {
+   "date": "2027-03-19",
+   "sess": true,
+   "cat": "세금·만기",
+   "imp": "🟠 상",
+   "title": "1분기 대형 옵션 만기 (네 마녀의 날)",
+   "tickers": "QQQ, ANT",
+   "check": "QQQ $670 대형 하락 보험 만기 — 1분기 변동성 마무리 구간",
+   "source": "Cboe",
+   "url": "https://www.cboe.com/"
+  },
+  {
+   "date": "2027-03-24",
+   "et": "16:00",
+   "after": true,
+   "cat": "락업·실적",
+   "imp": "🟠 상",
+   "title": "마이크론(MU) 12–2월 실적 (예상일, 미확정)",
+   "tickers": "MU",
+   "check": "메모리 가격과 매출총이익률(87% 예상)이 유지되는지 확인 — 메모리 사이클이 꺾이는지 볼 자리. 투자 지분 손익이 섞이니 영업이익으로 확인",
+   "source": "마이크론 IR (확정일 확인용)",
+   "url": "https://investors.micron.com/"
+  },
+  {
+   "date": "2027-04-15",
+   "cat": "세금·만기",
+   "imp": "🟠 상",
+   "title": "미국 기업·개인 세금 납부 마감",
+   "tickers": "전 종목",
+   "check": "기업과 개인이 세금을 내며 시중 자금이 재무부로 빠지는 시기 — 단기 금리와 유동성 확인",
+   "source": "연준 연구 노트",
+   "url": "https://www.federalreserve.gov/econres/notes/feds-notes/fiscal-flow-volatility-and-reserves-20191216.html"
+  },
+  {
+   "date": "2027-05-17",
+   "sess": true,
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "앤트로픽(ANT) 최대 30억 주 해제 시한",
+   "tickers": "ANT",
+   "check": "2027년 1분기 실적을 먼저 발표하면 그 2거래일 뒤로 앞당겨짐",
+   "source": "SEC 공시",
+   "url": "https://www.sec.gov/edgar/searchedgar/companysearch"
+  },
+  {
+   "date": "2027-06-15",
+   "cat": "세금·만기",
+   "imp": "🟡 중",
+   "title": "미국 기업 2분기 예상 세금 납부 마감",
+   "tickers": "전 종목",
+   "check": "분기 세금 납부로 시중 자금이 재무부로 빠지는 시기 — 단기 금리 확인",
+   "source": "연준 연구 노트",
+   "url": "https://www.federalreserve.gov/econres/notes/feds-notes/fiscal-flow-volatility-and-reserves-20191216.html"
+  },
+  {
+   "date": "2027-07-10",
+   "cat": "정책·이슈",
+   "imp": "🟡 중",
+   "title": "미·중 무역 휴전 6개월 연장 만료",
+   "tickers": "NVDA, QQQ",
+   "check": "부산 합의 연장 기한 (단, 희토류 유예 및 칩법안 변수 상시 주의)",
+   "source": "미 재무부 / USTR",
+   "url": "https://home.treasury.gov/"
+  }
+ ],
+ "undated": [
+  {
+   "cat": "락업·실적",
+   "imp": "🔴 최상",
+   "title": "앤트로픽(ANT) 2026년 실적 발표 2거래일 뒤, 최대 17억 주 해제",
+   "tickers": "ANT",
+   "check": "앞선 다섯 번 합산(최대 약 16억 주)보다 큼. 이후 약 2주 간격으로 최대 4.8억 주씩 다섯 번 더 풀릴 수 있음. 실적 발표일 공지 시 날짜 확인",
+   "source": "락업 일정 정리",
+   "url": "https://blofin.com/academy/education/antx/anthropic-lock-up-expiration-dates"
+  }
+ ],
+ "results": [
+  {
+   "date": "2026-12-23",
+   "et": "08:30",
+   "kind": "PCE",
+   "title": "11월 PCE 물가",
+   "out": "근원 3.4% (예상 3.3%) · 전체 3.8% (예상 3.7%)",
+   "tone": "예상보다 높음",
+   "qqq": 1.2,
+   "y10": [
+    5.02,
+    5.03
+   ],
+   "note": "물가는 높았지만 반도체주가 반등했습니다."
+  },
+  {
+   "date": "2026-12-10",
+   "et": "08:30",
+   "kind": "CPI",
+   "title": "11월 소비자물가(CPI)",
+   "out": "전체 3.7% · 근원 2.9% (둘 다 예상과 같음)",
+   "tone": "예상과 같음",
+   "qqq": -3.2,
+   "y10": [
+    4.92,
+    4.93
+   ],
+   "note": "물가보다 전날 금리 인상과 AI 투자금 걱정이 하락 이유로 꼽혔습니다."
+  },
+  {
+   "date": "2026-12-09",
+   "et": "14:00",
+   "kind": "FOMC",
+   "title": "12월 FOMC 금리 결정",
+   "out": "0.25%p 인상 (4.00–4.25%) · 2027년 말 금리 전망 4.1% → 4.6%",
+   "tone": "추가 인상 예고",
+   "qqq": 0.6,
+   "y10": [
+    5.01,
+    4.92
+   ],
+   "note": "S&P 500은 발표 뒤 1.4%까지 빠졌다가 모두 되돌렸습니다."
+  },
+  {
+   "date": "2026-12-04",
+   "et": "08:30",
+   "kind": "고용",
+   "title": "11월 고용 보고서",
+   "out": "일자리 6천 개 감소 (예상 8만–9만 개 증가) · 실업률 4.0%",
+   "tone": "예상보다 약함",
+   "qqq": -2.6,
+   "y10": [
+    5.08,
+    5.01
+   ],
+   "note": ""
+  },
+  {
+   "date": "2026-11-10",
+   "et": "08:30",
+   "kind": "CPI",
+   "title": "10월 소비자물가(CPI)",
+   "out": "한 달 전보다 전체 +0.4% (예상 +0.3%) · 근원 +0.3% (예상 +0.2%)",
+   "tone": "예상보다 높음",
+   "qqq": -0.7,
+   "y10": [
+    4.88,
+    4.98
+   ],
+   "note": ""
+  },
+  {
+   "date": "2026-11-06",
+   "et": "08:30",
+   "kind": "고용",
+   "title": "10월 고용 보고서",
+   "out": "일자리 16.5만 개 증가 (예상 약 6만 개) · 실업률 4.1%",
+   "tone": "예상보다 강함",
+   "qqq": 1.4,
+   "y10": [
+    4.84,
+    4.86
+   ],
+   "note": ""
+  }
+ ],
+ "log": [
+  {
+   "at": "12/30 20:20",
+   "text": "칩법안(S.6088): '서명 기한' → '서명 없이 자동 확정 예정' (트럼프가 12/27 서명도 거부권도 안 한다고 밝힘)"
+  }
+ ]
+}
