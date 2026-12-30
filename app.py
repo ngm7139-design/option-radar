@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v11.0"
+APP_VERSION = "v11.1"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -34,7 +34,7 @@ st.set_page_config(
 KST = timezone(timedelta(hours=9))
 BASELINE_DATE = "2026-12-24"
 BASELINE_EXPIRE_DAYS = 5
-CALENDAR_UPDATED = "2026-12-29"
+CALENDAR_UPDATED = "2026-12-30"
 LOW_LIQ_OI_THRESHOLD = 5000
 DEFAULT_TICKERS = ["QQQ", "GOOGL", "ANT", "SPCX", "PLTR", "ANET", "NVDA", "AMZN", "META"]
 
@@ -105,11 +105,11 @@ EVENT_CALENDAR = [
     {"date": "2026-12-28", "et": "13:00", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 국채 5년물 입찰", "tickers": "10년 금리, 전 종목", "check": "수요가 약하면 10년물 5%대 추가 상승 주의", "source": "미 재무부", "url": "https://www.treasurydirect.gov/auctions/upcoming/"},
     {"date": "2026-12-29", "et": "13:00", "cat": "금리·물가", "imp": "🟠 상", "title": "미국 국채 7년물 입찰 (440억 달러)", "tickers": "10년 금리, 전 종목", "check": "수요가 약하면 10년물 5%대 추가 상승 주의", "source": "미 재무부", "url": "https://www.treasurydirect.gov/auctions/upcoming/"},
     {"date": "2026-12-30", "et": "14:00", "cat": "금리·물가", "imp": "🔴 최상", "title": "12월 FOMC 회의록 공개", "tickers": "QQQ, 전 종목", "check": "내년 3회 인상을 찍은 위원 8명의 논리와 매파 강도 확인", "source": "연준(Fed)", "url": "https://www.federalreserve.gov/newsevents/2026-december.htm"},
-    {"date": "2027-01-01", "et": "23:59", "cat": "정책·이슈", "imp": "🔴 최상", "title": "트럼프 대중 칩법안(S.6088) 서명 기한", "tickers": "NVDA, 반도체", "check": "트럼프는 12/24 서명하겠다고 밝힘 — 실제 서명·발효 시 중국 희토류 보복 공식화 여부 즉시 확인", "source": "미 의회", "url": "https://www.congress.gov/"},
+    {"date": "2027-01-01", "et": "23:59", "cat": "정책·이슈", "imp": "🔴 최상", "title": "대중 칩법안(S.6088) 서명 없이 자동 확정 예정", "tickers": "NVDA, 반도체", "check": "트럼프가 12/27 '서명도 거부권도 안 한다'고 밝힘(12/24 서명 발언 번복). 이날까지 거부권이 없으면 법이 됨 — 마음을 바꿔 거부하는지, 중국이 희토류로 보복하는지 확인", "source": "헤럴드경제 (12/28)", "url": "https://biz.heraldcorp.com/article/10981080"},
     {"date": "2027-01-04", "sess": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽 1/5 락업 해제 직전 마지막 거래일", "tickers": "ANT", "check": "락업 해제 전 단기 급등분 분할 익절 마감 시점", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-01-05", "sess": True, "cat": "락업·실적", "imp": "🔴 최상", "title": "앤트로픽(ANT) 보호예수 해제 (최대 3.03억 주)", "tickers": "ANT", "check": "11/19·12/15에 이어 세 번째 해제. 대규모 매물이 나올 수 있어, 그날 주가와 거래량 확인", "source": "SEC 공시", "url": "https://www.sec.gov/edgar/searchedgar/companysearch"},
     {"date": "2027-01-08", "et": "08:30", "kind": "고용", "cat": "금리·물가", "imp": "🔴 최상", "title": "[핵심 주] 미국 12월 고용 보고서", "tickers": "QQQ, 전 종목", "check": "고용 둔화 여부 확인", "source": "미 노동통계국(BLS)", "url": "https://www.bls.gov/schedule/news_release/empsit.htm"},
-    {"date": "2027-01-10", "cat": "정책·이슈", "imp": "🔴 최상", "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일", "tickers": "NVDA, 반도체", "check": "미·중 휴전 연장에도 희토류 유예 새 고시 여부 필수 확인", "source": "중국 상무부 공고 보도", "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"},
+    {"date": "2027-01-10", "cat": "정책·이슈", "imp": "🔴 최상", "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일", "tickers": "NVDA, 반도체", "check": "칩법안이 1/1 확정되면 중국이 유예를 끝내 보복할 수 있음 — 유예 연장 새 고시가 나오는지 확인", "source": "중국 상무부 공고 보도", "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"},
     {"date": "2027-01-12", "et": "13:00", "cat": "정책·이슈", "imp": "🟠 상", "title": "[핵심 주] 텍사스 주의회 개원", "tickers": "QQQ, 전 종목", "check": "텍사스 AI 데이터센터 전력 규제안 체크", "source": "텍사스 입법위원회", "url": "https://tlc.texas.gov/docs/legref/Dates-of-Interest.pdf"},
     {"date": "2027-01-13", "et": "08:30", "kind": "CPI", "cat": "금리·물가", "imp": "🔴 최상", "title": "[핵심 주] 미국 12월 소비자물가(CPI) 발표", "tickers": "QQQ, 10년 금리", "check": "연초 가격 인상으로 물가가 다시 튀는지 확인 (1월 최대 변수)", "source": "미 노동통계국(BLS)", "url": "https://www.bls.gov/schedule/news_release/cpi.htm"},
     {"date": "2027-01-14", "et": "08:30", "kind": "PPI", "cat": "금리·물가", "imp": "🟠 상", "title": "[핵심 주] 미국 12월 생산자물가(PPI) 발표", "tickers": "QQQ, 10년 금리", "check": "전날 CPI와 같은 방향인지 확인", "source": "미 노동통계국(BLS)", "url": "https://www.bls.gov/schedule/news_release/ppi.htm"},
