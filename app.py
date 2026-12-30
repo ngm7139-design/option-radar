@@ -23,7 +23,7 @@ import streamlit as st
 import yfinance as yf
 from zoneinfo import ZoneInfo
 
-APP_VERSION = "v11.1"
+APP_VERSION = "v11.2"
 
 st.set_page_config(
     page_title=f"미국주식 쉬운 가격 지도 {APP_VERSION}",
@@ -227,6 +227,68 @@ def private_plan_for(ticker: str) -> dict | None:
     return plans.get(ticker) if show_it else None
 
 
+# ==================== 자동으로 고쳐지는 일정표 ====================
+CAL_URL = "https://raw.githubusercontent.com/ngm7139-design/option-radar/calendar-data/calendar.json"  # 매일 뉴스를 확인해 고치는 일정 (tools/calendar_guide.md)
+CAL_CATS = ("금리·물가", "락업·실적", "정책·이슈", "세금·만기")
+CAL_IMPS = ("🔴 최상", "🟠 상", "🟡 중")
+
+
+def calendar_errors(data: dict) -> list[str]:
+    """일정 파일이 앱에서 쓸 수 있는 모양인지 본다. 하나라도 틀리면 앱은 그 파일을 쓰지 않는다."""
+    bad = []
+    try:
+        datetime.strptime(data["checked"], "%Y-%m-%d %H:%M")
+        groups = [("일정", data["events"], True), ("날짜 미정", data["undated"], False)]
+        for name, rows, dated in groups:
+            for e in rows:
+                who = f"{name} '{str(e.get('title', '?'))[:30]}'"
+                for k, most in (("title", 80), ("tickers", 60), ("check", 260), ("source", 60)):
+                    if not isinstance(e.get(k), str) or not e[k].strip() or len(e[k]) > most:
+                        bad.append(f"{who}: {k}가 비었거나 {most}자를 넘음")
+                if e.get("cat") not in CAL_CATS or e.get("imp") not in CAL_IMPS:
+                    bad.append(f"{who}: 분류나 중요도가 정해진 값이 아님")
+                if not re.match(r"https?://[^\s\"'<>]+$", str(e.get("url", ""))):
+                    bad.append(f"{who}: 출처 주소가 없음")
+                if dated:
+                    datetime.strptime(e["date"], "%Y-%m-%d")
+                    if "et" in e:
+                        datetime.strptime(e["et"], "%H:%M")
+        if len(data["events"]) < 8:
+            bad.append("일정이 8개보다 적음")
+        for m in data["results"]:
+            datetime.strptime(m["date"], "%Y-%m-%d")
+            if not all(isinstance(m[k], str) for k in ("kind", "title", "out", "tone", "note")) or not isinstance(m["qqq"], (int, float)):
+                bad.append(f"지난 지표 '{m['title']}': 칸이 틀림")
+            if m.get("y10") is not None and len([float(v) for v in m["y10"]]) != 2:
+                bad.append(f"지난 지표 '{m['title']}': 10년 금리는 두 값")
+        for c in data["log"]:
+            if not isinstance(c["at"], str) or not isinstance(c["text"], str):
+                bad.append("수정 기록의 칸이 틀림")
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        bad.append(f"읽을 수 없음: {type(err).__name__} {err}")
+    return bad
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_auto_calendar() -> dict | None:
+    """자동으로 고쳐진 일정표. 못 받거나, 모양이 틀리거나, 코드 안의 일정표보다 오래됐으면 None"""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(CAL_URL, headers={"User-Agent": "option-radar"}), timeout=6) as resp:
+            data = json.loads(resp.read(2_000_000).decode("utf-8"))
+    except Exception:
+        return None
+    return data if not calendar_errors(data) and data["checked"][:10] >= CALENDAR_UPDATED else None
+
+
+def calendar_note(data: dict | None) -> str:
+    """일정을 마지막으로 확인한 때. 하루 반 넘게 확인하지 못했으면 알린다."""
+    if not data:
+        return f"⚠️ 자동 일정표를 받지 못해 내장 일정표를 보여 줍니다 ({CALENDAR_UPDATED} 기준)"
+    at = datetime.strptime(data["checked"], "%Y-%m-%d %H:%M").replace(tzinfo=KST)
+    late = (datetime.now(KST) - at).total_seconds() > 36 * 3600
+    return ("⚠️ 하루 넘게 새로 확인하지 못했습니다 · " if late else "") + f"뉴스 자동 확인 {at.month}/{at.day} {at:%H:%M}"
+
+
 # ==================== 구글 시트 CSV 일정 연동 ====================
 @st.cache_data(ttl=900, show_spinner=False)
 def load_calendar_events() -> tuple[list[dict], list[dict], str]:
@@ -266,7 +328,8 @@ def load_calendar_events() -> tuple[list[dict], list[dict], str]:
                     return dated_out, undated_out, "구글 시트 실시간 연동"
         except Exception:
             pass
-    return EVENT_CALENDAR, UNDATED_EVENTS, f"내장 일정표 (마지막 갱신: {CALENDAR_UPDATED})"
+    auto = load_auto_calendar()
+    return (auto["events"], auto["undated"], calendar_note(auto)) if auto else (EVENT_CALENDAR, UNDATED_EVENTS, calendar_note(None))
 
 
 # ==================== FRED 3단 신용 스프레드 수집 + 정밀 진단 엔진 ====================
@@ -3654,7 +3717,8 @@ def reaction_text(r: dict) -> str:
 
 def macro_results(events: list[dict]) -> list[dict]:
     """지난 주요 지표와 그날 시장 반응 (최신순). 발표값을 아직 넣지 않은 지표는 시장 반응만 보여 준다."""
-    out, have = [dict(r) for r in MACRO_RESULTS], {(r["date"], r["kind"]) for r in MACRO_RESULTS}
+    known = (load_auto_calendar() or {}).get("results") or MACRO_RESULTS
+    out, have = [dict(r) for r in known], {(r["date"], r["kind"]) for r in known}
     for ev in events:
         if ev.get("kind") and (ev["date"], ev["kind"]) not in have:
             q, y = day_reaction(ev["date"])
@@ -6362,6 +6426,12 @@ elif menu == "📅 주요일정":
         f'</div>',
         unsafe_allow_html=True,
     )
+
+    changes = (load_auto_calendar() or {}).get("log") or []
+    if changes:
+        with st.expander("🔄 최근 자동으로 고친 일정", expanded=False):
+            st.caption("매일 두 번 AI가 뉴스를 확인해 고친 내용입니다. 틀릴 수 있으니 중요한 일정은 출처를 눌러 확인하세요.")
+            st.markdown("".join(f'<div style="font-size:12.5px; line-height:1.6; margin-bottom:4px;"><span style="color:#94a3b8;">{html.escape(c["at"])}</span> {html.escape(c["text"])}</div>' for c in changes[:12]), unsafe_allow_html=True)
 
     st.markdown("**분류 필터**")
     f1, f2, f3, f4 = st.columns(4)
