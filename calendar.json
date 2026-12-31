@@ -1,5 +1,5 @@
 {
- "checked": "2026-12-31 07:45",
+ "checked": "2026-12-31 21:45",
  "events": [
   {
    "date": "2026-12-28",
@@ -99,6 +99,26 @@
    "check": "트럼프가 12/27 '서명하지 않되 진행은 막지 않겠다'고 밝힘(12/24 서명 발언 번복). 확정일은 1/1과 1/2로 보도가 엇갈림. 블룸버그는 중국이 작은 보복부터 하고 큰 조치는 남겨 둘 것 같다고 전함 — 마음을 바꿔 거부하는지, 중국의 첫 조치가 무엇인지 확인",
    "source": "Bloomberg (12/30)",
    "url": "https://finance.yahoo.com/technology/ai/articles/china-set-start-measured-retaliation-120000855.html"
+  },
+  {
+   "date": "2027-01-01",
+   "cat": "정책·이슈",
+   "imp": "🟠 상",
+   "title": "미국 정제 구리 15% 관세 시작",
+   "tickers": "구리, 전 종목",
+   "check": "트럼프가 12/30 포고문에 서명. 2028년 1월부터 30%로 오름. 구리값이 뛰면 전력·데이터센터 비용과 물가에 부담이 될 수 있음",
+   "source": "Reuters (12/30)",
+   "url": "https://finance.yahoo.com/economy/policy/articles/trump-signs-proclamation-imposing-15-025544416.html"
+  },
+  {
+   "date": "2027-01-01",
+   "cat": "정책·이슈",
+   "imp": "🟡 중",
+   "title": "미국 중국산 차량 판매 금지법 시행",
+   "tickers": "전 종목",
+   "check": "트럼프가 12/30 서명, 최소 15년 금지. 중국 외교부가 강하게 반발 — 칩법안과 겹쳐 중국이 보복에 나서는지 확인",
+   "source": "Bloomberg (12/31)",
+   "url": "https://finance.yahoo.com/economy/policy/articles/trump-signs-chinese-car-ban-040150133.html"
   },
   {
    "date": "2027-01-04",
@@ -461,6 +481,15 @@
  ],
  "undated": [
   {
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "미국의 이란 대규모 공습 재개 검토 (결정 전)",
+   "tickers": "유가, 전 종목",
+   "check": "12/31 보도: 트럼프가 공습 재개를 검토 중이며 최종 결정은 아직 없음. 며칠 안에 있을 수 있다는 보도도 있음. 이 소식에 국제유가가 장중 5% 안팎 오름 — 공습 여부와 유가 확인",
+   "source": "CNBC (12/31)",
+   "url": "https://www.cnbc.com/2026/12/31/oil-price-trump-iran-war-2026.html"
+  },
+  {
    "cat": "락업·실적",
    "imp": "🔴 최상",
    "title": "앤트로픽(ANT) 2026년 실적 발표 2거래일 뒤, 최대 17억 주 해제",
@@ -557,6 +586,14 @@
   }
  ],
  "log": [
+  {
+   "at": "12/31 21:45",
+   "text": "추가: 이란 공습 재개 검토 보도 (날짜 미정, 결정 전)"
+  },
+  {
+   "at": "12/31 21:45",
+   "text": "추가: 1/1 정제 구리 15% 관세 · 1/1 중국산 차량 판매 금지법 (둘 다 12/30 트럼프 서명)"
+  },
   {
    "at": "12/31 07:45",
    "text": "12월 FOMC 회의록: 공개 내용 반영 (거의 모든 위원이 추가 인상 필요)"
