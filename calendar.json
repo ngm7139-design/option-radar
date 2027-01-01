@@ -1,5 +1,5 @@
 {
- "checked": "2027-01-01 07:45",
+ "checked": "2027-01-01 21:45",
  "events": [
   {
    "date": "2026-12-28",
@@ -161,7 +161,7 @@
    "imp": "🔴 최상",
    "title": "[핵심 주] 미국 12월 고용 보고서",
    "tickers": "QQQ, 전 종목",
-   "check": "고용 둔화 여부 확인",
+   "check": "예상: 일자리 7만 개 증가, 실업률 4.1% (11월은 6천 개 감소, 4.0%). 고용 둔화가 이어지는지 확인",
    "source": "미 노동통계국(BLS)",
    "url": "https://www.bls.gov/schedule/news_release/empsit.htm"
   },
@@ -198,6 +198,17 @@
    "url": "https://tlc.texas.gov/docs/legref/Dates-of-Interest.pdf"
   },
   {
+   "date": "2027-01-12",
+   "et": "13:00",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "미국 국채 10년물 입찰",
+   "tickers": "10년 금리, 전 종목",
+   "check": "수요가 약하면 5%대인 장기 금리가 더 오를 수 있음",
+   "source": "미 재무부",
+   "url": "https://www.treasurydirect.gov/auctions/upcoming/"
+  },
+  {
    "date": "2027-01-13",
    "et": "08:30",
    "kind": "CPI",
@@ -208,6 +219,17 @@
    "check": "연초 가격 인상으로 물가가 다시 튀는지 확인 (1월 최대 변수)",
    "source": "미 노동통계국(BLS)",
    "url": "https://www.bls.gov/schedule/news_release/cpi.htm"
+  },
+  {
+   "date": "2027-01-13",
+   "et": "13:00",
+   "cat": "금리·물가",
+   "imp": "🟠 상",
+   "title": "미국 국채 30년물 입찰",
+   "tickers": "30년 금리, 전 종목",
+   "check": "수요가 약하면 5%대인 장기 금리가 더 오를 수 있음",
+   "source": "미 재무부",
+   "url": "https://www.treasurydirect.gov/auctions/upcoming/"
   },
   {
    "date": "2027-01-14",
@@ -485,9 +507,9 @@
    "imp": "🔴 최상",
    "title": "미국의 이란 대규모 공습 재개 검토 (결정 전)",
    "tickers": "유가, 전 종목",
-   "check": "트럼프가 12/31 '아직 결정하지 않았다'고 말함. 며칠 안에 정할 것이라는 보도가 있고, 참모들 의견은 갈림. 이란은 더 크게 보복하겠다고 경고. 12/31 브렌트유는 약 7% 올라 90달러를 넘겨 마감 — 공습 여부와 유가 확인",
-   "source": "Axios (12/31)",
-   "url": "https://www.axios.com/2026/12/31/trump-iran-war-major-combat-decision"
+   "check": "트럼프가 12/31 밤 '임박한 것은 없지만 이란이 잘못 행동하고 있다'고 말함. 최종 결정은 아직 없음. 이란은 더 크게 보복하겠다고 경고. 12/31 브렌트유는 약 7% 올라 90달러를 넘겨 마감 — 공습 여부와 유가 확인",
+   "source": "Bloomberg (1/1)",
+   "url": "https://www.bloomberg.com/news/articles/2027-01-01/trump-says-nothing-imminent-iran-worries-new-strikes-middle-east"
   },
   {
    "cat": "락업·실적",
@@ -497,6 +519,15 @@
    "check": "앞선 다섯 번 합산(최대 약 16억 주)보다 큼. 이후 약 2주 간격으로 최대 4.8억 주씩 다섯 번 더 풀릴 수 있음. 실적 발표일 공지 시 날짜 확인",
    "source": "락업 일정 정리",
    "url": "https://blofin.com/academy/education/antx/anthropic-lock-up-expiration-dates"
+  },
+  {
+   "cat": "정책·이슈",
+   "imp": "🟡 중",
+   "title": "미국 캐나다산 자동차 관세 25% → 35% 인상 (시행일 미정)",
+   "tickers": "전 종목",
+   "check": "12/31 백악관 발표. 상무부가 관보에 올린 뒤 일주일 지나 시행됨 — 관보 게재와 캐나다의 맞대응 확인",
+   "source": "백악관 (12/31)",
+   "url": "https://www.whitehouse.gov/fact-sheets/2026/12/fact-sheet-president-donald-j-trump-takes-action-to-bolster-the-american-automobile-sector-by-increasing-tariffs-on-canadian-passenger-vehicles-and-core-automobile-parts/"
   }
  ],
  "results": [
@@ -586,6 +617,14 @@
   }
  ],
  "log": [
+  {
+   "at": "01/01 21:45",
+   "text": "이란 공습: 트럼프 '임박한 것 없다' 발언(12/31 밤) 반영 · 추가: 캐나다산 자동차 관세 35% (시행일 미정)"
+  },
+  {
+   "at": "01/01 21:45",
+   "text": "추가: 1/12 10년물, 1/13 30년물 국채 입찰 · 1/8 고용 보고서에 예상치 추가"
+  },
   {
    "at": "01/01 07:45",
    "text": "이란 공습 재개 검토: 트럼프의 '아직 결정 안 했다' 발언(12/31)과 유가 마감 반영"
