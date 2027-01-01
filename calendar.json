@@ -1,5 +1,5 @@
 {
- "checked": "2027-01-01 21:45",
+ "checked": "2027-01-02 07:45",
  "events": [
   {
    "date": "2026-12-28",
@@ -172,7 +172,7 @@
    "imp": "🟡 중",
    "title": "미국 대중 301조 관세 예외 178개 품목 만료",
    "tickers": "QQQ, 전 종목",
-   "check": "11월에 두 달만 연장됨. 다시 연장하는지 확인 — 중국 희토류 유예 만료 하루 전",
+   "check": "미중 휴전은 7/10까지 연장됐지만 이 예외는 따로 연장 공고가 필요함(1/2 현재 못 찾음). 다시 연장하는지 확인 — 중국 희토류 유예 만료 하루 전",
    "source": "BDO 해설",
    "url": "https://www.bdo.com/insights/tax/ustr-extends-china-section-301-product-exclusions-and-vietnam-ip-investigation-timeline"
   },
@@ -182,7 +182,7 @@
    "imp": "🔴 최상",
    "title": "[핵심 주] 중국 희토류 수출통제 유예 기존 만료일",
    "tickers": "NVDA, 반도체",
-   "check": "미중 휴전은 7/10까지 연장됐지만, 희토류 유예도 함께 늘어나는지는 불분명하다는 보도. 12/23 로이터는 중국이 수출 전면 금지까지 검토 중이라고 전함(1/1 현재 확정 발표는 못 찾음) — 연장 고시가 나오는지 확인",
+   "check": "미중 휴전은 7/10까지 연장됐고 중국 상무부는 이행 공고를 내겠다고 했지만, 1/2 현재 희토류 유예 연장 고시는 못 찾음. 12/23 로이터는 중국이 수출 전면 금지까지 검토 중이라고 전함 — 연장 고시가 나오는지 확인",
    "source": "중국 상무부 공고 보도",
    "url": "https://theoregongroup.com/latest-news/china-rare-earth-export-controls-pause-extended-january-10/"
   },
@@ -507,9 +507,9 @@
    "imp": "🔴 최상",
    "title": "미국의 이란 대규모 공습 재개 검토 (결정 전)",
    "tickers": "유가, 전 종목",
-   "check": "트럼프가 12/31 밤 '임박한 것은 없지만 이란이 잘못 행동하고 있다'고 말함. 최종 결정은 아직 없음. 이란은 더 크게 보복하겠다고 경고. 12/31 브렌트유는 약 7% 올라 90달러를 넘겨 마감 — 공습 여부와 유가 확인",
-   "source": "Bloomberg (1/1)",
-   "url": "https://www.bloomberg.com/news/articles/2027-01-01/trump-says-nothing-imminent-iran-worries-new-strikes-middle-east"
+   "check": "트럼프가 12/31 밤 '임박한 것은 없다'고 말함. 최종 결정은 아직 없음. 1/3에 카타르·튀르키예·사우디·이집트·파키스탄 외무장관이 테헤란을 찾을 예정이라는 보도. 12/31 브렌트유는 약 7% 오른 90.33달러 — 회담 결과와 월요일 유가 확인",
+   "source": "Al Jazeera (1/1)",
+   "url": "https://www.aljazeera.com/news/2027/1/1/iranian-foreign-minister-says-tehran-ready-for-war-as-us-mulls-next-steps"
   },
   {
    "cat": "락업·실적",
@@ -617,6 +617,10 @@
   }
  ],
  "log": [
+  {
+   "at": "01/02 07:45",
+   "text": "이란: 1/3 5개국 외무장관 테헤란 방문 보도 반영 · 1/9 관세 예외와 1/10 희토류 유예: 휴전 연장과 별개로 공고가 필요하다고 적음"
+  },
   {
    "at": "01/01 21:45",
    "text": "이란 공습: 트럼프 '임박한 것 없다' 발언(12/31 밤) 반영 · 추가: 캐나다산 자동차 관세 35% (시행일 미정)"
