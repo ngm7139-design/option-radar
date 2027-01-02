@@ -1,5 +1,5 @@
 {
- "checked": "2027-01-02 07:45",
+ "checked": "2027-01-02 21:45",
  "events": [
   {
    "date": "2026-12-28",
@@ -94,11 +94,11 @@
    "et": "23:59",
    "cat": "정책·이슈",
    "imp": "🔴 최상",
-   "title": "대중 칩법안(S.6088) 서명 없이 자동 확정 예정",
+   "title": "대중 칩법안(S.6088) 서명 없이 법으로 확정",
    "tickers": "NVDA, 반도체",
-   "check": "트럼프가 12/27 '서명하지 않되 진행은 막지 않겠다'고 밝힘(12/24 서명 발언 번복). 확정일은 1/1과 1/2로 보도가 엇갈림. 블룸버그는 중국이 작은 보복부터 하고 큰 조치는 남겨 둘 것 같다고 전함 — 마음을 바꿔 거부하는지, 중국의 첫 조치가 무엇인지 확인",
-   "source": "Bloomberg (12/30)",
-   "url": "https://finance.yahoo.com/technology/ai/articles/china-set-start-measured-retaliation-120000855.html"
+   "check": "트럼프가 서명도 거부도 하지 않아 법이 됨(날짜는 1/1과 1/2로 보도가 엇갈림). 엔비디아 블랙웰급 칩의 중국 판매 금지. 중국은 보복을 예고했지만 1/2 현재 구체적 조치는 못 찾음 — 중국의 첫 조치 확인",
+   "source": "Reuters (1/1)",
+   "url": "https://wtvbam.com/2027/01/01/us-chip-curbs-on-china-set-to-become-law-risking-renewed-trade-tensions/"
   },
   {
    "date": "2027-01-01",
@@ -119,6 +119,27 @@
    "check": "트럼프가 12/30 서명, 최소 15년 금지. 중국 외교부가 강하게 반발 — 칩법안과 겹쳐 중국이 보복에 나서는지 확인",
    "source": "Bloomberg (12/31)",
    "url": "https://finance.yahoo.com/economy/policy/articles/trump-signs-chinese-car-ban-040150133.html"
+  },
+  {
+   "date": "2027-01-01",
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "미국·이스라엘, 이란 대규모 공습 재개",
+   "tickers": "유가, 전 종목",
+   "check": "12/31 '임박한 것 없다'던 트럼프가 1/1 공습을 시작함. 며칠 이어질 것이라는 보도. 이란은 이스라엘에 미사일을 쏘고 사우디 등 주변국도 공격 — 확전 여부, 호르무즈 해협 통행, 협상 움직임 확인",
+   "source": "CNN (1/1)",
+   "url": "https://www.cnn.com/2027/01/01/world/live-news/us-iran-strikes"
+  },
+  {
+   "date": "2027-01-03",
+   "et": "18:00",
+   "cat": "정책·이슈",
+   "imp": "🔴 최상",
+   "title": "이란 공습 뒤 국제유가 첫 거래 재개",
+   "tickers": "유가, 전 종목",
+   "check": "12/31 브렌트유는 90.33달러로 마감. 전문가들은 월요일 유가가 더 오를 것으로 예상 — 유가와 지수 선물의 첫 반응 확인",
+   "source": "The National (1/2)",
+   "url": "https://www.thenationalnews.com/business/energy/2027/01/02/oil-prices-expected-to-surge-further-after-latest-strikes-on-iran/"
   },
   {
    "date": "2027-01-04",
@@ -503,15 +524,6 @@
  ],
  "undated": [
   {
-   "cat": "정책·이슈",
-   "imp": "🔴 최상",
-   "title": "미국의 이란 대규모 공습 재개 검토 (결정 전)",
-   "tickers": "유가, 전 종목",
-   "check": "트럼프가 12/31 밤 '임박한 것은 없다'고 말함. 최종 결정은 아직 없음. 1/3에 카타르·튀르키예·사우디·이집트·파키스탄 외무장관이 테헤란을 찾을 예정이라는 보도. 12/31 브렌트유는 약 7% 오른 90.33달러 — 회담 결과와 월요일 유가 확인",
-   "source": "Al Jazeera (1/1)",
-   "url": "https://www.aljazeera.com/news/2027/1/1/iranian-foreign-minister-says-tehran-ready-for-war-as-us-mulls-next-steps"
-  },
-  {
    "cat": "락업·실적",
    "imp": "🔴 최상",
    "title": "앤트로픽(ANT) 2026년 실적 발표 2거래일 뒤, 최대 17억 주 해제",
@@ -617,6 +629,14 @@
   }
  ],
  "log": [
+  {
+   "at": "01/02 21:45",
+   "text": "이란: '공습 검토(결정 전)' → '공습 재개' (1/1 미국·이스라엘 공습) · 추가: 1/3 유가 거래 재개"
+  },
+  {
+   "at": "01/02 21:45",
+   "text": "칩법안(S.6088): '자동 확정 예정' → '법으로 확정' (거부권 없이 기한 지남)"
+  },
   {
    "at": "01/02 07:45",
    "text": "이란: 1/3 5개국 외무장관 테헤란 방문 보도 반영 · 1/9 관세 예외와 1/10 희토류 유예: 휴전 연장과 별개로 공고가 필요하다고 적음"
